@@ -5,7 +5,7 @@
   },
   "id": "dantedtpro.auto-frame-window",
   "name": "Auto Frame Window Counter",
-  "version": "v0.10.1",
+  "version": "v0.10.2",
   "developer": "dantedtpro",
   "description": "Mide frame windows reproduciendo tu run. Solo practica/analisis.",
   "settings": {

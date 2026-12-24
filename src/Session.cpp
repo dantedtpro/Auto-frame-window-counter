@@ -528,7 +528,7 @@ static std::string fileKey(GJGameLevel* level) {
 }
 
 static std::filesystem::path macroPath(GJGameLevel* level) {
-    return Mod::get()->getSaveDir() / fmt::format("macro-{}.json", fileKey(level));
+    return saveDir() / fmt::format("macro-{}.json", fileKey(level));
 }
 
 void saveResults(GJGameLevel* level) {
@@ -548,7 +548,7 @@ void saveResults(GJGameLevel* level) {
     root["end"] = s.end;
     root["hash"] = std::to_string(s.savedHash);
     root["results"] = std::move(list);
-    (void) utils::file::writeString(Mod::get()->getSaveDir() / fmt::format("analisis-{}.json", fileKey(level)),
+    (void) utils::file::writeString(utf(saveDir() / fmt::format("analisis-{}.json", fileKey(level))),
         root.dump(matjson::NO_INDENTATION));
 }
 
@@ -566,8 +566,8 @@ static void finish(GJBaseGameLayer* layer) {
             int n = 0;
             for (auto const& x : s.results) csv += fmt::format("{},{:.4f},{},{},{},{:.4f},{}\n",
                 ++n, x.time, x.button, x.p1 ? 1 : 2, x.down ? "press" : "release", x.window, x.tag);
-            (void) utils::file::writeString(Mod::get()->getSaveDir() /
-                fmt::format("resultados-{}.csv", fileKey(layer->m_level)), csv);
+            (void) utils::file::writeString(utf(saveDir() /
+                fmt::format("resultados-{}.csv", fileKey(layer->m_level))), csv);
             saveResults(layer->m_level);
             if (s.macro.imported) { s.last = s.macro; save(layer->m_level, s.last); }
     stopBusy("Analisis terminado");
@@ -624,7 +624,7 @@ void removeMacro(GJGameLevel* level) {
 void loadResults(GJGameLevel* level) {
     auto& s = state();
     if (auto run = load(level); run.imported) s.last = run;
-    auto res = utils::file::readJson(Mod::get()->getSaveDir() / fmt::format("analisis-{}.json", fileKey(level)));
+    auto res = utils::file::readJson(utf(saveDir() / fmt::format("analisis-{}.json", fileKey(level))));
     if (!res) return;
     auto root = res.unwrap();
     s.end = static_cast<int>(root["end"].asInt().unwrapOr(0));
@@ -695,12 +695,12 @@ void save(GJGameLevel* level, Run const& run) {
     root["completed"] = run.completed;
     root["imported"] = run.imported;
     root["inputs"] = std::move(list);
-    (void) utils::file::writeString(macroPath(level), root.dump(matjson::NO_INDENTATION));
+    (void) utils::file::writeString(utf(macroPath(level)), root.dump(matjson::NO_INDENTATION));
 }
 
 Run load(GJGameLevel* level) {
     Run run;
-    auto res = utils::file::readJson(macroPath(level));
+    auto res = utils::file::readJson(utf(macroPath(level)));
     if (!res) return run;
     auto root = res.unwrap();
     run.end = static_cast<int>(root["end"].asInt().unwrapOr(0));

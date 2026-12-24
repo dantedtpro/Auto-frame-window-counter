@@ -23,11 +23,11 @@ void exportReport() {
     auto layer = activeLayer();
     auto list = clickList();
     if (!layer || list.empty()) return say("Primero analiza el nivel");
-    auto dir = Mod::get()->getSaveDir();
+    auto dir = saveDir();
     auto path = dir / fmt::format("reporte-{}{}.html", layer->m_level->m_levelID.value(), inEditor() ? "-editor" : "");
-    if (!utils::file::writeString(path, report(std::string(layer->m_level->m_levelName), state().lstar, list)))
+    if (!utils::file::writeString(utf(path), report(std::string(layer->m_level->m_levelName), state().lstar, list)))
         return say("No se pudo guardar el reporte");
-    utils::file::openFolder(dir);
+    utils::file::openFolder(utf(dir));
     say("Reporte guardado");
 }
 
@@ -35,8 +35,8 @@ void exportReport() {
 void importMacro() {
     auto layer = activeLayer();
     if (!layer || busy()) return;
-    auto dir = Mod::get()->getSaveDir() / "importar";
-    (void) utils::file::createDirectoryAll(dir);
+    auto dir = saveDir() / "importar";
+    (void) utils::file::createDirectoryAll(utf(dir));
     std::filesystem::path newest;
     std::filesystem::file_time_type when{};
     std::error_code ec;
@@ -47,7 +47,7 @@ void importMacro() {
         if (newest.empty() || t > when) { newest = entry.path(); when = t; }
     }
     if (newest.empty()) {
-        utils::file::openFolder(dir);
+        utils::file::openFolder(utf(dir));
         return say("Copia un .gdr2 o .gdr.json en esta carpeta y toca Importar");
     }
 
@@ -60,7 +60,7 @@ void importMacro() {
         if (run.inputs.size() < 20000) run.inputs.push_back(in);
     };
     if (newest.extension() == ".gdr2") {
-        auto data = utils::file::readBinary(newest);
+        auto data = utils::file::readBinary(utf(newest));
         if (!data) return say("No se pudo leer el archivo");
         auto bytes = data.unwrap();
         auto res = GdrReplay::importData(std::span<uint8_t>(bytes));
@@ -69,7 +69,7 @@ void importMacro() {
         for (auto const& in : replay.inputs)
             add(static_cast<double>(in.frame), replay.framerate, in.button, in.player2, in.down);
     } else {
-        auto res = utils::file::readJson(newest);
+        auto res = utils::file::readJson(utf(newest));
         if (!res) return say("JSON invalido");
         auto root = res.unwrap();
         double fps = root["framerate"].asDouble().unwrapOr(240);

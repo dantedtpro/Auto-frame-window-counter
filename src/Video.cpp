@@ -18,7 +18,7 @@ struct Video {
 } v;
 
 std::string ffmpeg() {
-    auto local = Mod::get()->getConfigDir() / "ffmpeg.exe";
+    auto local = configDir() / "ffmpeg.exe";
     std::error_code ec;
     return std::filesystem::exists(local, ec) ? "\"" + local.string() + "\"" : "ffmpeg";
 }
@@ -55,8 +55,8 @@ void recordVideo() {
     v.pixels.resize(static_cast<size_t>(v.width) * v.height * 4);
     v.fps = static_cast<int>(Mod::get()->getSettingValue<int64_t>("video-fps"));
     int lines = static_cast<int>(Mod::get()->getSettingValue<int64_t>("video-height"));
-    auto dir = Mod::get()->getSaveDir() / "videos";
-    (void) utils::file::createDirectoryAll(dir);
+    auto dir = saveDir() / "videos";
+    (void) utils::file::createDirectoryAll(utf(dir));
     v.out = dir / fmt::format("{}-{}.mp4", pl->m_level->m_levelID.value(), std::time(nullptr));
     auto command = fmt::format("{} -y -loglevel error -f rawvideo -pix_fmt rgba -s {}x{} -r {} -i - "
         "-vf vflip,scale=-2:{} -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p \"{}\"",
@@ -99,7 +99,7 @@ void finishVideo() {
         auto mux = _popen(("\"" + command + "\"").c_str(), "r");
         if (mux && _pclose(mux) == 0) std::filesystem::remove(v.out, ec);
     }
-    utils::file::openFolder(v.out.parent_path());
+    utils::file::openFolder(utf(v.out.parent_path()));
     say("Video guardado");
 #endif
 }

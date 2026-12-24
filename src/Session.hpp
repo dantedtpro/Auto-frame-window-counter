@@ -8,6 +8,7 @@
 #include "Report.hpp"
 #include <map>
 #include <chrono>
+#include <filesystem>
 #include <cmath>
 #include <optional>
 
@@ -41,6 +42,11 @@ struct Result {
     bool hit = false;         // lo clickeaste en este intento
     bool valid() const { return tag != "desync" && tag != "?"; }
 };
+
+// Geode 6 usa asp::fs::Path; aca se trabaja con std::filesystem
+inline std::filesystem::path saveDir() { return std::filesystem::path(geode::Mod::get()->getSaveDir().native()); }
+inline std::filesystem::path configDir() { return std::filesystem::path(geode::Mod::get()->getConfigDir().native()); }
+inline std::string utf(std::filesystem::path const& p) { auto u = p.u8string(); return {u.begin(), u.end()}; }
 
 enum class Mode { Record, Play, Analyze };
 

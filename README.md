@@ -1,4 +1,4 @@
-# Auto Frame Window Counter v0.10.1 (sin compilar ni probar en juego)
+# Auto Frame Window Counter v0.10.2 (sin compilar ni probar en juego)
 
 ## Uso
 1. Juga el nivel (sin practica), o usa el playtest del editor (boton de arriba a la izquierda).
