@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-// Mapa de calor y reporte HTML (logica pura)
+// Heatmap y reporte HTML (logica pura)
 namespace afw {
 
 struct Click { double percent, window, early, late; bool down, p2; };
@@ -38,7 +38,7 @@ inline std::string report(std::string const& level, double lstar, std::vector<Cl
         "<style>body{background:#12141f;color:#eee;font:15px sans-serif;max-width:760px;margin:24px auto;padding:0 12px}"
         "td,th{padding:3px 12px;text-align:right}</style>";
     html += "<h1>" + escapeHtml(level) + "</h1><p>(Precision is not Difficulty)</p><h2>L* " + num(lstar) + "</h2>";
-    html += "<h3>Mapa de calor</h3><svg viewBox='0 0 400 100' width='100%'>";
+    html += "<h3>Heatmap</h3><svg viewBox='0 0 400 100' width='100%'>";
     auto heat = heatMap(clicks);
     for (int i = 0; i < BINS; ++i) {
         double h = heat[i] * 90;
@@ -47,12 +47,12 @@ inline std::string report(std::string const& level, double lstar, std::vector<Cl
             "%</title></rect>";
     }
     html += "<rect y='96' width='400' height='1' fill='#777'/></svg>";
-    html += "<h3>Clicks</h3><table><tr><th>#<th>%<th>Tipo<th>Ventana<th>Antes<th>Despues</tr>";
+    html += "<h3>Clicks</h3><table><tr><th>#<th>%<th>Type<th>Window<th>Early<th>Late</tr>";
     int n = 0;
     for (auto const& c : clicks)
         html += "<tr><td>" + std::to_string(++n) + "<td>" + num(c.percent) + "<td>" + (c.down ? "press" : "release") +
             (c.p2 ? " P2" : "") + "<td>" + num(c.window) + "<td>" + num(c.early) + "<td>" + num(c.late) + "</tr>";
-    return html + "</table><p>Solo practica y analisis.</p>";
+    return html + "</table><p>For practice and analysis only.</p>";
 }
 
 } // namespace afw

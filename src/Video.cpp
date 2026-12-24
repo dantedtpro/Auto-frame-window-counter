@@ -38,15 +38,15 @@ void captureFrame(int copies) {
     v.target->end();
     for (int i = 0; i < copies; ++i)
         if (std::fwrite(v.pixels.data(), 1, v.pixels.size(), v.pipe) != v.pixels.size())
-            return stopBusy("ffmpeg se cerro: revisa que este instalado");
+            return stopBusy("ffmpeg closed: check that it is installed");
 }
 
 void recordVideo() {
 #ifdef GEODE_IS_WINDOWS
     if (busy()) return stopBusy("Cancelado");
     auto pl = PlayLayer::get();
-    if (!pl) return say("El video se graba desde el modo juego");
-    if (state().results.empty()) return say("Primero analiza el nivel");
+    if (!pl) return say("Record from play mode");
+    if (state().results.empty()) return say("Analyze the level first");
     auto size = CCDirector::get()->getWinSize();
     v.target = CCRenderTexture::create(static_cast<int>(size.width), static_cast<int>(size.height));
     auto texture = v.target->getSprite()->getTexture();
@@ -62,7 +62,7 @@ void recordVideo() {
         "-vf vflip,scale=-2:{} -c:v libx264 -preset veryfast -crf 18 -pix_fmt yuv420p \"{}\"",
         ffmpeg(), v.width, v.height, v.fps, lines, (v.out).string());
     v.pipe = _popen(("\"" + command + "\"").c_str(), "wb");
-    if (!v.pipe) return say("No se pudo abrir ffmpeg");
+    if (!v.pipe) return say("Could not start ffmpeg");
 
     auto level = pl->m_level;
     v.song = level->m_songID > 0 ? std::filesystem::path(std::string(MusicDownloadManager::sharedState()->pathForSong(level->m_songID)))
@@ -78,7 +78,7 @@ void recordVideo() {
         state().introLeft = 0;
     }
 #else
-    say("La grabacion es solo para Windows");
+    say("Recording works on Windows only");
 #endif
 }
 
@@ -88,7 +88,7 @@ void finishVideo() {
     if (!v.pipe) return;
     auto pipe = std::exchange(v.pipe, nullptr);
     for (int i = 0; i < v.fps * 2; ++i) std::fwrite(v.pixels.data(), 1, v.pixels.size(), pipe); // 2 s al final
-    if (_pclose(pipe) != 0) return say("ffmpeg fallo al crear el video");
+    if (_pclose(pipe) != 0) return say("ffmpeg failed to create the video");
     std::error_code ec;
     if (Mod::get()->getSettingValue<bool>("video-audio") && std::filesystem::exists(v.song, ec)) {
         auto final = v.out;
@@ -100,7 +100,7 @@ void finishVideo() {
         if (mux && _pclose(mux) == 0) std::filesystem::remove(v.out, ec);
     }
     utils::file::openFolder(utf(v.out.parent_path()));
-    say("Video guardado");
+    say("Video saved");
 #endif
 }
 

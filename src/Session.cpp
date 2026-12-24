@@ -51,25 +51,25 @@ static void judge(Input const& in) {
     bool ok = d >= -best->early - 1e-3 && d <= best->late + 1e-3;
     double out = d > best->late ? d - best->late : -best->early - d;
     s.feedback = ok ? fmt::format("{:+.2f}f OK", d)
-        : fmt::format("{:.2f}f {}, {:.2f}f FUERA", std::abs(d), d > 0 ? "tarde" : "antes", out) ;
+        : fmt::format("{:.2f}f {}, {:.2f}f OUT", std::abs(d), d > 0 ? "late" : "early", out) ;
 }
 
 // Por que moriste, comparando con las ventanas medidas
 void deathReport() {
     auto& s = state();
     if (!Mod::get()->getSettingValue<bool>("death-report")) return;
-    if (s.results.empty()) { s.feedback = "Analiza el nivel para saber por cuanto moris"; return; }
+    if (s.results.empty()) { s.feedback = "Analyze the level to see why you die"; return; }
     int n = 0;
     for (auto const& r : s.results) {
         ++n;
         if (r.valid() && r.down && !r.hit && r.time >= s.from && r.time + r.late < s.tick) {
-            s.feedback = fmt::format("Moriste: falto el click #{} (ventana cerro hace {:.0f}f)",
+            s.feedback = fmt::format("Missed click #{} (window closed {:.0f}f ago)",
                 n, s.tick - r.time - r.late);
             return;
         }
     }
-    if (s.feedback.ends_with("FUERA")) s.feedback = "Moriste por: " + s.feedback;
-    else s.feedback = "Tus clicks estaban dentro de la ventana";
+    if (s.feedback.ends_with("OUT")) s.feedback = "Died: " + s.feedback;
+    else s.feedback = "Your clicks were inside the window";
 }
 
 void record(GJBaseGameLayer* layer, bool down, int button, bool p1) {
@@ -89,11 +89,12 @@ void record(GJBaseGameLayer* layer, bool down, int button, bool p1) {
 
 static void send(GJBaseGameLayer* layer, Input const& in) {
     auto& s = state();
-    if (s.mode == Mode::Analyze && s.phase == 0 && s.search && s.search->offset == 0) { // posiciones al dia
+    if (s.mode == Mode::Analyze && (s.phase == 5 || (s.phase == 0 && s.search && s.search->offset == 0))) {
         for (auto& m : s.macro.inputs) {
             if (m.time != in.time || m.button != in.button || m.p1 != in.p1 || m.down != in.down) continue;
             if (auto pl = in.p1 ? layer->m_player1 : layer->m_player2) {
                 m.x = pl->getPositionX(); m.y = pl->getPositionY();
+                m.hold = pl->m_isShip || pl->m_isDart || pl->m_isRobot || pl->m_isSwing;
             }
             break;
         }
@@ -228,8 +229,8 @@ static void makeSearch(size_t index) {
         else { after = in[i].time; break; }
     }
     auto precision = Mod::get()->getSettingValue<std::string>("precision");
-    auto mode = precision == "Rapida" ? Precision::Fast
-              : precision == "Maxima" ? Precision::Max : Precision::Normal;
+    auto mode = precision == "Fast" ? Precision::Fast
+              : precision == "Max" ? Precision::Max : Precision::Normal;
     int cap = static_cast<int>(Mod::get()->getSettingValue<int64_t>("max-window")) * s.div;
     int lo = std::max(-cap, static_cast<int>(std::ceil((prev - me.time) * s.div + 0.5)));
     int hi = std::min(cap, static_cast<int>(std::floor((after - me.time) * s.div - 0.5)));
@@ -239,7 +240,7 @@ static void makeSearch(size_t index) {
 static int deadline() {
     auto& s = state();
     int last = s.macro.completed ? s.macro.end : s.macro.end - 1;
-    if (s.phase == 4 || s.phase == 5) return last;
+    if (s.phase >= 4) return s.phase == 3 ? std::min(s.goal, last) : last;
     if (s.phase == 3) return std::min(s.goal, last);
     auto const& in = s.macro.inputs;
     bool untilNext = Mod::get()->getSettingValue<bool>("until-next");
@@ -255,9 +256,22 @@ static int deadline() {
     return std::min(target, s.macro.completed ? target : s.macro.end - 1);
 }
 
+static constexpr int ALIGN[] = {0, -1, 1, -2, 2};
+
+static void shiftMacro(std::vector<Input>& list, double frames) {
+    for (auto& in : list) in.time = std::max(0.0, in.time + frames);
+}
+
+// state after the offset search: reference pass (fast start) or straight to measuring
+static void afterAlign() {
+    auto& s = state();
+    s.phase = PlayLayer::get() && Mod::get()->getSettingValue<bool>("fast-start") ? 5 : 0;
+}
+
 static void launch() {
     auto& s = state();
     s.queue = s.macro.inputs;
+    if (s.phase == 6) shiftMacro(s.queue, ALIGN[s.align]);
     auto shift = [&](size_t i, int units) {
         auto& t = s.queue[i].time;
         t = std::max(0.0, t + static_cast<double>(units) / s.div);
@@ -377,17 +391,17 @@ static Run const& bestRun(GJBaseGameLayer* layer) {
 }
 
 static bool canStart(GJBaseGameLayer* layer) {
-    if (!layer) { notify("Abri un nivel o el editor"); return false; }
+    if (!layer) { notify("Open a level or the editor"); return false; }
     auto pl = PlayLayer::get();
-    if (pl && pl->m_isPracticeMode) { notify("Sali de practica"); return false; }
+    if (pl && pl->m_isPracticeMode) { notify("Leave practice mode"); return false; }
     state().macro = bestRun(layer);
-    if (state().macro.inputs.empty()) { notify("No hay run grabado"); return false; }
+    if (state().macro.inputs.empty()) { notify("No run yet: play once or pick a macro"); return false; }
     return true;
 }
 
 void toggleAnalysis() {
     auto& s = state();
-    if (busy()) return stopBusy("Cancelado");
+    if (busy()) return stopBusy("Cancelled");
     auto layer = activeLayer();
     if (!canStart(layer)) return;
     save(layer->m_level, s.macro);
@@ -409,16 +423,23 @@ void toggleAnalysis() {
         layer->m_objectLayer->setVisible(false);
         s.hidden = true;
     }
-    if (!prepare()) return stopBusy("Nada para medir");
+    if (!prepare()) return stopBusy("Nothing to measure");
     fastClear();
     if (PlayLayer::get() && Mod::get()->getSettingValue<bool>("fast-start")) s.phase = 5;
+    s.autoReplay = !inEditor() && Mod::get()->getSettingValue<bool>("auto-replay");
+    if (s.macro.imported) {
+        s.phase = 6;
+        s.align = 0;
+        s.bestTick = -1;
+        s.end = s.macro.end;
+    }
     launch();
-    notify(fmt::format("Analizando {} inputs", s.macro.inputs.size()));
+    notify(fmt::format("Analyzing {} inputs", s.macro.inputs.size()));
 }
 
 void togglePlayback() {
     auto& s = state();
-    if (busy()) return stopBusy("Detenido");
+    if (busy()) return stopBusy("Stopped");
     if (!canStart(activeLayer())) return;
     s.queue = s.macro.inputs;
     beginBusy(Mode::Play);
@@ -430,7 +451,7 @@ void togglePlayback() {
 void stepBusy(GJBaseGameLayer* layer) {
     auto& s = state();
     if (s.mode == Mode::Play) {
-        if (s.dead || s.completed) stopBusy(s.dead ? "La macro murio" : "Macro completa");
+        if (s.dead || s.completed) stopBusy(s.dead ? "The run died" : "Replay finished");
         return;
     }
     if (s.mode != Mode::Analyze || !s.search) return;
@@ -438,6 +459,26 @@ void stepBusy(GJBaseGameLayer* layer) {
     bool died = s.dead && s.deathTick < end;
     if (!died && !s.completed && !s.dead && s.tick < end) return;
 
+    if (s.phase == 6) { // does the macro survive with this offset?
+        if (!died) {
+            shiftMacro(s.macro.inputs, ALIGN[s.align]);
+            afterAlign();
+            return launch();
+        }
+        if (s.deathTick > s.bestTick) { s.bestTick = s.deathTick; s.bestOffset = ALIGN[s.align]; }
+        if (++s.align < static_cast<int>(std::size(ALIGN))) return launch();
+        // it always dies: keep the part that works
+        shiftMacro(s.macro.inputs, s.bestOffset);
+        int percent = s.macro.end > 0 ? s.bestTick * 100 / s.macro.end : 0;
+        std::erase_if(s.macro.inputs, [&](Input const& in) { return in.time >= s.bestTick; });
+        s.macro.end = s.end = s.bestTick;
+        s.macro.completed = false;
+        s.index = 0;
+        if (s.macro.inputs.empty() || !prepare()) return stopBusy("The macro dies right at the start: wrong level or physics");
+        notify(fmt::format("The macro dies about {}% of the way. Only that part is measured", percent));
+        afterAlign();
+        return launch();
+    }
     if (s.phase == 5) { // termino la pasada de referencia
         s.phase = 0;
         return launch();
@@ -570,7 +611,10 @@ static void finish(GJBaseGameLayer* layer) {
                 fmt::format("resultados-{}.csv", fileKey(layer->m_level))), csv);
             saveResults(layer->m_level);
             if (s.macro.imported) { s.last = s.macro; save(layer->m_level, s.last); }
-    stopBusy("Analisis terminado");
+    bool replay = s.autoReplay && !s.canRepair;
+    s.autoReplay = false;
+    stopBusy("Analysis finished");
+    if (replay) Loader::get()->queueInMainThread([] { if (!busy()) togglePlayback(); });
 }
 
 // recalcula desde el primer click desactualizado (editor)
@@ -580,18 +624,19 @@ void reanalyze() {
     if (busy() || !layer || !inEditor()) return;
     size_t first = 0;
     while (first < s.results.size() && !s.results[first].stale) ++first;
-    if (first == s.results.size()) return notify("Nada desactualizado");
+    if (first == s.results.size()) return notify("Nothing is outdated");
     double time = s.results[first].time - 0.01;
     if (!canStart(layer)) return;
     s.old = s.results;
     s.results.resize(first);
     s.index = 0;
     while (s.index < s.macro.inputs.size() && s.macro.inputs[s.index].time < time) ++s.index;
-    s.canRepair = Mod::get()->getSettingValue<std::string>("reactive") == "Reparar";
+    s.autoReplay = false;
+    s.canRepair = Mod::get()->getSettingValue<std::string>("reactive") == "Repair";
     s.end = s.macro.end;
     s.started = std::chrono::steady_clock::now();
     beginBusy(Mode::Analyze);
-    if (!prepare()) return stopBusy("Nada para medir");
+    if (!prepare()) return stopBusy("Nothing to measure");
     s.moved.clear();
     s.broken = -1;
     s.repairs = 0;
@@ -608,12 +653,12 @@ void restoreMacro() {
     auto path = macroPath(layer->m_level);
     std::filesystem::path orig = path.string() + ".orig";
     std::error_code ec;
-    if (!std::filesystem::exists(orig, ec)) return notify("No hay reparacion para deshacer");
+    if (!std::filesystem::exists(orig, ec)) return notify("There is no repair to undo");
     std::filesystem::rename(orig, path, ec);
     s.last = load(layer->m_level);
     s.cur = {};
     for (auto& r : s.results) r.stale = true;
-    notify("Macro original restaurada");
+    notify("Original macro restored");
 }
 
 void removeMacro(GJGameLevel* level) {
@@ -721,18 +766,19 @@ Run load(GJGameLevel* level) {
 
 std::string overlayText() {
     auto& s = state();
-    if (s.mode == Mode::Analyze && s.phase == 5) return "Pasada de referencia...";
-    if (s.mode == Mode::Analyze && s.phase >= 3) return "Arreglando clicks...";
+    if (s.mode == Mode::Analyze && s.phase == 6) return "Matching the macro to the level...";
+    if (s.mode == Mode::Analyze && s.phase == 5) return "Reference pass...";
+    if (s.mode == Mode::Analyze && s.phase >= 3) return "Fixing clicks...";
     if (s.mode == Mode::Analyze && s.search) {
         double done = std::chrono::duration<double>(std::chrono::steady_clock::now() - s.started).count();
         double left = s.index ? done / s.index * (s.macro.inputs.size() - s.index) : 0;
-        return fmt::format("Analizando {}/{} ({}%)\nprueba {:+}\nfaltan ~{:.0f}s", s.index + 1,
+        return fmt::format("Analyzing {}/{} ({}%)\ntrying {:+}\n~{:.0f}s left", s.index + 1,
             s.macro.inputs.size(), s.index * 100 / s.macro.inputs.size(),
             static_cast<double>(s.search->offset) / s.div, left);
     }
     std::string text = s.feedback;
     for (auto const& r : s.results)
-        if (r.stale) { text += "\nClicks desactualizados (~)"; break; }
+        if (r.stale) { text += "\nOutdated clicks (~)"; break; }
     return text;
 }
 

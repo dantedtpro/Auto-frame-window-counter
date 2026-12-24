@@ -208,7 +208,7 @@ void refreshVisuals(GJBaseGameLayer* layer) {
 
     bool precisionOn = has && s.lstar > 0 && setting<bool>("show-precision");
     std::pair<double, double> prefix = precisionOn ? prefixPrecision() : std::pair<double, double>{};
-    bool running = setting<std::string>("precision-shows") == "Acumulada";
+    bool running = setting<std::string>("precision-shows") == "Running";
     put("lstar", precisionOn ? fmt::format("{:.2f}", running ? prefix.second : s.lstar) : "",
         {4.f, 3.f}, {0.f, 0.f}, {255, 255, 255}, 1.f);
     put("share", precisionOn ? fmt::format("{:.2f}%", prefix.first) : "",

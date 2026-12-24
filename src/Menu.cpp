@@ -10,49 +10,97 @@ using namespace geode::prelude;
 namespace afw {
 namespace {
 
+struct Opt { char const* key; char type; char const* label; char const* help; char const* choices; double step, lo, hi; };
+Opt const OPTIONS[] = {
+#include "Options.inc"
+};
+constexpr size_t OPT_ROWS = 8, MACRO_ROWS = 7;
+constexpr float CX = 280.f; // center of the content panel
+
+int s_tab = 0; // remembered between openings
+
 class MenuPopup : public Popup {
     geode::Function<void()> m_resume;
     CCNode* m_page = nullptr;
-    CCMenu* m_pageMenu = nullptr;
-    int m_tab = 0;
-    bool m_byDifficulty = false;
+    CCMenu* m_menu = nullptr;
+    CCMenu* m_tabs = nullptr;
+    std::vector<FoundMacro> m_macros;
+    bool m_scanned = false, m_scanning = false, m_byDifficulty = false;
+    int m_selected = -1;
+    size_t m_macroPage = 0, m_optPage = 0;
+
+    CCMenuItemSpriteExtra* button(CCMenu* menu, std::string const& text, CCPoint pos, float maxWidth,
+                                  geode::Function<void()> action, char const* texture = "GJ_button_01.png") {
+        auto sprite = ButtonSprite::create(text.c_str(), "bigFont.fnt", texture, 0.8f);
+        sprite->setScale(std::min(0.6f, maxWidth / sprite->getContentWidth()));
+        auto item = CCMenuItemExt::createSpriteExtra(sprite, [action = std::move(action)](auto) mutable { action(); });
+        item->setPosition(pos);
+        menu->addChild(item);
+        return item;
+    }
+
+    CCLabelBMFont* label(std::string const& text, CCPoint pos, float scale, ccColor3B color = {255, 255, 255},
+                         float width = 320.f, float anchor = 0.5f, char const* font = "bigFont.fnt") {
+        auto l = CCLabelBMFont::create(text.c_str(), font);
+        l->limitLabelWidth(width, scale, 0.05f);
+        l->setAnchorPoint({anchor, 0.5f});
+        l->setPosition(pos);
+        l->setColor(color);
+        m_page->addChild(l);
+        return l;
+    }
 
     bool init(geode::Function<void()> resume) {
-        if (!Popup::init(380.f, 270.f, "GJ_square02.png")) return false;
+        if (!Popup::init(460.f, 290.f, "GJ_square02.png")) return false;
         m_resume = std::move(resume);
         this->setTitle("Auto Frame Window");
         if (auto logo = CCSprite::create("afw-button.png"_spr)) {
-            logo->setScale(30.f / logo->getContentWidth());
-            logo->setPosition({352.f, 248.f});
+            logo->setScale(34.f / logo->getContentWidth());
+            logo->setPosition({58.f, 265.f});
             m_mainLayer->addChild(logo);
         }
-        auto tabs = CCMenu::create();
-        tabs->setPosition({0.f, 0.f});
-        m_mainLayer->addChild(tabs);
-        char const* names[] = {"Inicio", "Clicks", "Mapa", "Entrenar", "Opciones"};
-        for (int i = 0; i < 5; ++i)
-            button(tabs, names[i], {48.f + i * 71.f, 222.f}, [this, i] { m_tab = i; later(); });
+        auto panel = CCLayerColor::create({0, 0, 0, 80}, 336.f, 240.f);
+        panel->setPosition({112.f, 12.f});
+        m_mainLayer->addChild(panel);
+        m_tabs = CCMenu::create();
+        m_tabs->setPosition({0.f, 0.f});
+        m_mainLayer->addChild(m_tabs, 3);
+        drawTabs();
         rebuild();
         return true;
     }
 
-    template <class F>
-    void button(CCMenu* menu, std::string const& text, CCPoint pos, F callback) {
-        auto sprite = ButtonSprite::create(text.c_str());
-        sprite->setScale(0.55f);
-        auto item = CCMenuItemExt::createSpriteExtra(sprite, [callback](auto) { callback(); });
-        item->setPosition(pos);
-        menu->addChild(item);
+    void drawTabs() {
+        m_tabs->removeAllChildren();
+        char const* names[] = {"Home", "Macros", "Clicks", "Heatmap", "Train", "Options"};
+        for (int i = 0; i < 6; ++i)
+            button(m_tabs, names[i], {58.f, 228.f - i * 38.f}, 92.f, [this, i] { s_tab = i; later(); },
+                i == s_tab ? "GJ_button_02.png" : "GJ_button_04.png");
     }
 
-    void label(std::string const& text, CCPoint pos, float scale, ccColor3B color = {255, 255, 255}) {
-        auto l = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
-        l->limitLabelWidth(340.f, scale, 0.1f);
-        l->setPosition(pos);
-        l->setColor(color);
-        m_page->addChild(l);
+    // rebuild next frame, so a button is never deleted while it runs
+    void later() {
+        Loader::get()->queueInMainThread([self = Ref(this)] { self->drawTabs(); self->rebuild(); });
     }
 
+    void rebuild() {
+        if (m_page) m_page->removeFromParent();
+        m_page = CCNode::create();
+        m_mainLayer->addChild(m_page, 2);
+        m_menu = CCMenu::create();
+        m_menu->setPosition({0.f, 0.f});
+        m_page->addChild(m_menu, 2);
+        switch (s_tab) {
+            case 1: macros(); break;
+            case 2: clicks(); break;
+            case 3: heatmap(); break;
+            case 4: train(); break;
+            case 5: options(); break;
+            default: home();
+        }
+    }
+
+    // close the menu and the pause screen, then act
     void run(void (*action)()) {
         auto resume = std::move(m_resume);
         this->onClose(nullptr);
@@ -60,113 +108,131 @@ class MenuPopup : public Popup {
         action();
     }
 
-    void later() {
-        Loader::get()->queueInMainThread([self = Ref(this)] { self->rebuild(); });
-    }
-
-    void rebuild() {
-        if (m_page) m_page->removeFromParent();
-        m_page = CCNode::create();
-        m_mainLayer->addChild(m_page);
-        m_pageMenu = CCMenu::create();
-        m_pageMenu->setPosition({0.f, 0.f});
-        m_page->addChild(m_pageMenu, 2);
-        switch (m_tab) {
-            case 0: home(); break;
-            case 1: clicks(); break;
-            case 2: map(); break;
-            case 3: train(); break;
-            default: options();
-        }
-    }
-
     void home() {
         auto const& results = state().results;
         double hardest = 0;
-        int counts[TIERS] = {}, valid = 0;
+        int counts[TIERS] = {}, valid = 0, perfects = 0;
         for (auto const& r : results) {
             if (!r.valid()) continue;
             ++valid;
             ++counts[tierOf(r.window)];
+            if (r.window <= Mod::get()->getSettingValue<double>("perfect")) ++perfects;
             if (hardest == 0 || r.window < hardest) hardest = r.window;
         }
-        label(state().lstar > 0 ? fmt::format("L* {:.3f}", state().lstar) : "Sin analisis", {190.f, 188.f}, 0.8f);
-        label(fmt::format("{} medidos, mas dificil: {:.3g} f", valid, hardest), {190.f, 160.f}, 0.4f);
+        bool done = state().lstar > 0;
+        label("Level precision", {CX, 236.f}, 0.35f, {170, 200, 255});
+        label(done ? fmt::format("{:.2f}", state().lstar) : "Not analyzed", {CX, 212.f}, 0.85f);
+        label(done ? fmt::format("{} clicks  |  hardest {:.3g}f  |  {} frame perfects", valid, hardest, perfects)
+                   : "Play the level once, or pick a file in Macros", {CX, 188.f}, 0.35f);
         for (int i = 0; i < TIERS; ++i) {
-            float x = 30.f + i * 40.f;
-            auto chip = CCLayerColor::create({0, 0, 0, 90}, 36.f, 42.f);
-            chip->setPosition({x - 18.f, 96.f});
+            int t = TIERS - 1 - i;
+            float x = 136.f + i * 36.f;
+            auto chip = CCLayerColor::create({0, 0, 0, 100}, 32.f, 40.f);
+            chip->setPosition({x - 16.f, 130.f});
             m_page->addChild(chip, -1);
-            label(tierShort(TIERS - 1 - i), {x, 128.f}, 0.3f, tierColor(TIERS - 1 - i));
-            label(std::to_string(counts[TIERS - 1 - i]), {x, 108.f}, 0.45f, tierColor(TIERS - 1 - i));
+            label(tierShort(t), {x, 160.f}, 0.28f, tierColor(t), 30.f);
+            label(std::to_string(counts[t]), {x, 142.f}, 0.45f, tierColor(t), 30.f);
         }
-        button(m_pageMenu, "Analizar", {80.f, 55.f}, [this] { run(toggleAnalysis); });
-        button(m_pageMenu, "Replay", {190.f, 55.f}, [this] { run(togglePlayback); });
-        button(m_pageMenu, "Ajustes", {300.f, 55.f}, [] { openSettingsPopup(Mod::get()); });
-        button(m_pageMenu, "Importar macro", {100.f, 27.f}, [this] { importMacro(); later(); });
-        button(m_pageMenu, "Reporte", {220.f, 27.f}, [] { exportReport(); });
-        button(m_pageMenu, "Mis intentos", {315.f, 27.f}, [this] { forgetImport(); later(); });
-        button(m_pageMenu, "Recalcular", {130.f, 8.f}, [this] { run(reanalyze); });
-        button(m_pageMenu, "Deshacer", {250.f, 8.f}, [] { restoreMacro(); });
-        button(m_pageMenu, "Grabar video", {190.f, 80.f}, [this] { run(recordVideo); });
-        label("Solo practica y analisis", {190.f, 250.f}, 0.28f, {170, 170, 170});
+        button(m_menu, "Analyze", {170.f, 100.f}, 100.f, [this] { run(toggleAnalysis); });
+        button(m_menu, "Replay", {280.f, 100.f}, 100.f, [this] { run(togglePlayback); });
+        button(m_menu, "Record video", {390.f, 100.f}, 100.f, [this] { run(recordVideo); });
+        button(m_menu, "Report", {170.f, 62.f}, 100.f, [] { exportReport(); }, "GJ_button_04.png");
+        button(m_menu, "Recalculate", {280.f, 62.f}, 100.f, [this] { run(reanalyze); }, "GJ_button_04.png");
+        button(m_menu, "Undo repair", {390.f, 62.f}, 100.f, [] { restoreMacro(); }, "GJ_button_04.png");
+        button(m_menu, "All settings", {CX, 30.f}, 110.f, [] { openSettingsPopup(Mod::get()); }, "GJ_button_05.png");
+    }
+
+    void refreshMacros() {
+        if (m_scanning) return;
+        m_scanning = true;
+        m_selected = -1;
+        m_macroPage = 0;
+        scanMacros([self = Ref(this)](std::vector<FoundMacro> found) {
+            self->m_macros = std::move(found);
+            self->m_scanned = true;
+            self->m_scanning = false;
+            if (s_tab == 1 && self->getParent()) self->rebuild();
+        });
+    }
+
+    void macros() {
+        if (!m_scanned) refreshMacros();
+        label(m_scanning ? std::string("Searching your computer...")
+                         : fmt::format("{} macro files found. Pick one, then Analyze.", m_macros.size()),
+            {CX, 240.f}, 0.33f, {170, 200, 255});
+        size_t pages = std::max<size_t>(1, (m_macros.size() + MACRO_ROWS - 1) / MACRO_ROWS);
+        m_macroPage = std::min(m_macroPage, pages - 1);
+        for (size_t row = 0; row < MACRO_ROWS; ++row) {
+            size_t i = m_macroPage * MACRO_ROWS + row;
+            if (i >= m_macros.size()) break;
+            float y = 216.f - row * 24.f;
+            auto text = fmt::format("{}  ({})", m_macros[i].name, m_macros[i].folder);
+            button(m_menu, text, {CX, y}, 320.f, [this, i] { m_selected = static_cast<int>(i); later(); },
+                static_cast<int>(i) == m_selected ? "GJ_button_02.png" : "GJ_button_05.png");
+        }
+        button(m_menu, "<", {128.f, 30.f}, 26.f, [this] { if (m_macroPage) --m_macroPage; later(); });
+        label(fmt::format("{}/{}", m_macroPage + 1, pages), {157.f, 30.f}, 0.3f, {255, 255, 255}, 30.f);
+        button(m_menu, ">", {186.f, 30.f}, 26.f, [this] { ++m_macroPage; later(); });
+        button(m_menu, "Refresh", {232.f, 30.f}, 56.f, [this] { refreshMacros(); later(); }, "GJ_button_04.png");
+        button(m_menu, "My attempts", {310.f, 30.f}, 86.f, [this] { forgetImport(); later(); }, "GJ_button_04.png");
+        button(m_menu, "Analyze", {402.f, 30.f}, 80.f, [this] {
+            if (m_selected < 0 || m_selected >= static_cast<int>(m_macros.size()))
+                return Notification::create("Pick a macro first", NotificationIcon::Info)->show();
+            if (useMacro(m_macros[m_selected].path)) run(toggleAnalysis);
+        });
     }
 
     void clicks() {
         auto list = state().results;
         std::erase_if(list, [](Result const& r) { return !r.valid(); });
+        if (list.empty()) { label("Analyze the level first", {CX, 135.f}, 0.45f); return; }
         if (m_byDifficulty) std::stable_sort(list.begin(), list.end(),
             [](Result const& a, Result const& b) { return a.window < b.window; });
-        button(m_pageMenu, m_byDifficulty ? "Orden: dificultad" : "Orden: nivel", {190.f, 192.f},
-            [this] { m_byDifficulty = !m_byDifficulty; later(); });
-
-        auto scroll = ScrollLayer::create(CCSize{340.f, 160.f});
-        scroll->setPosition({20.f, 15.f});
+        button(m_menu, m_byDifficulty ? "Sorted by difficulty" : "Sorted by position", {CX, 236.f}, 160.f,
+            [this] { m_byDifficulty = !m_byDifficulty; later(); }, "GJ_button_04.png");
+        auto scroll = ScrollLayer::create(CCSize{330.f, 200.f});
+        scroll->setPosition({115.f, 16.f});
         m_page->addChild(scroll);
-        size_t shown = std::min<size_t>(list.size(), 200); // limite para no trabar
-        float height = std::max(160.f, shown * 18.f);
-        scroll->m_contentLayer->setContentSize({340.f, height});
+        size_t shown = std::min<size_t>(list.size(), 200);
+        float height = std::max(200.f, shown * 18.f);
+        scroll->m_contentLayer->setContentSize({330.f, height});
         for (size_t i = 0; i < shown; ++i) {
             auto const& r = list[i];
-            auto text = fmt::format("{:.1f}%  {}{}  {:.3g}{} f   -{:.3g} / +{:.3g}",
-                state().end > 0 ? r.time * 100.0 / state().end : 0.0,
-                r.down ? "press" : "release", r.p1 ? "" : " P2", r.window, r.tag, r.early, r.late);
-            if (r.extra) text += "  [DE MAS]";
-            if (r.stale) text = "~ " + text;
-            if (r.shift != 0) text += fmt::format("  movido {:+.3g}f", r.shift);
-            if (r.delta != 0) text += fmt::format("  ancho {:+.3g}", r.delta);
-            if (r.chainLo >= 0) text += fmt::format("  sig {:.3g}-{:.3g}f", r.chainLo, r.chainHi);
-            if (r.window < 4) text += fmt::format("  60:{:.0f}% 144:{:.0f}%",
-                fpsChance(r.window, 60) * 100, fpsChance(r.window, 144) * 100);
-            if (r.gain > 0) text += fmt::format("  ruta {:+.3g}f (+{:.3g})", r.move, r.gain);
+            auto text = fmt::format("{:.1f}%  {}{}  {}{:.3g}{}f  (-{:.3g} / +{:.3g})",
+                state().end > 0 ? r.time * 100.0 / state().end : 0.0, r.down ? "press" : "release",
+                r.p1 ? "" : " P2", r.stale ? "~" : "", r.window, r.tag, r.early, r.late);
+            if (r.extra) text += "  [NOT NEEDED]";
+            if (r.shift != 0) text += fmt::format("  moved {:+.3g}f", r.shift);
+            if (r.gain > 0) text += fmt::format("  route {:+.3g}f", r.move);
+            if (r.chainLo >= 0) text += fmt::format("  next {:.3g}-{:.3g}f", r.chainLo, r.chainHi);
             auto l = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
-            l->limitLabelWidth(326.f, 0.35f, 0.1f);
+            l->limitLabelWidth(318.f, 0.35f, 0.05f);
             l->setColor(tierColor(tierOf(r.window)));
             l->setAnchorPoint({0.f, 0.5f});
-            l->setPosition({8.f, height - 9.f - i * 18.f});
+            l->setPosition({6.f, height - 9.f - i * 18.f});
             scroll->m_contentLayer->addChild(l);
         }
         scroll->scrollToTop();
     }
 
-    void map() {
+    void heatmap() {
         auto list = clickList();
-        if (list.empty()) return label("Primero analiza el nivel", {190.f, 120.f}, 0.45f);
+        if (list.empty()) { label("Analyze the level first", {CX, 135.f}, 0.45f); return; }
         auto heat = heatMap(list);
         auto draw = CCDrawNode::create();
         m_page->addChild(draw);
         int worst = 0;
         for (int i = 0; i < BINS; ++i) {
             if (heat[i] > heat[worst]) worst = i;
-            float v = static_cast<float>(heat[i]), x = 30.f + i * 16.f;
+            float v = static_cast<float>(heat[i]), x = 125.f + i * 15.6f;
             ccColor4F color{std::min(1.f, 2 * v), std::min(1.f, 2 - 2 * v), 0.2f, 1.f};
-            CCPoint p[4] = {{x, 50.f}, {x + 14, 50.f}, {x + 14, 52 + v * 110}, {x, 52 + v * 110}};
+            CCPoint p[4] = {{x, 60.f}, {x + 13, 60.f}, {x + 13, 62 + v * 130}, {x, 62 + v * 130}};
             draw->drawPolygon(p, 4, color, 0.f, color);
         }
-        label(fmt::format("Zona mas dificil: {}% - {}%", worst * 5, worst * 5 + 5), {190.f, 188.f}, 0.45f);
-        label("0%", {37.f, 35.f}, 0.3f);
-        label("50%", {190.f, 35.f}, 0.3f);
-        label("100%", {343.f, 35.f}, 0.3f);
+        label(fmt::format("Hardest part: {}% - {}%", worst * 5, worst * 5 + 5), {CX, 232.f}, 0.45f);
+        label("0%", {132.f, 45.f}, 0.3f);
+        label("50%", {CX, 45.f}, 0.3f);
+        label("100%", {426.f, 45.f}, 0.3f);
     }
 
     void train() {
@@ -185,59 +251,81 @@ class MenuPopup : public Popup {
             rows.push_back({p, &r, n});
         }
         if (rows.empty()) {
-            label("Juga varios intentos despues de analizar", {190.f, 140.f}, 0.4f);
-            label("(minimo 5 veces por click)", {190.f, 118.f}, 0.35f);
+            label("Play a few attempts after analyzing", {CX, 145.f}, 0.45f);
+            label("(each click needs at least 5 tries)", {CX, 120.f}, 0.35f, {170, 200, 255});
             return;
         }
         double bias = sum / samples;
-        label(fmt::format("Tu sesgo: {:.2f} f {}", std::abs(bias), bias > 0 ? "tarde" : "antes"), {190.f, 192.f}, 0.5f);
-        label(fmt::format("~{:.0f} intentos para pasar {} clicks con datos", std::min(1.0 / all, 1e12), rows.size()),
-            {190.f, 170.f}, 0.35f);
-        label("Practica estos primero:", {190.f, 145.f}, 0.4f);
+        label(fmt::format("You click {:.2f}f {} on average", std::abs(bias), bias > 0 ? "late" : "early"), {CX, 232.f}, 0.45f);
+        label(fmt::format("About {:.0f} attempts to pass {} tracked clicks", std::min(1.0 / all, 1e12), rows.size()),
+            {CX, 205.f}, 0.35f, {170, 200, 255});
+        label("Practice these first", {CX, 175.f}, 0.45f);
         std::sort(rows.begin(), rows.end(), [](Row const& a, Row const& b) { return a.chance < b.chance; });
         for (size_t i = 0; i < std::min<size_t>(rows.size(), 5); ++i) {
             auto const& r = *rows[i].r;
             double move = aim(r.early, r.late);
-            auto tip = std::abs(move) < 0.5 ? std::string("ref. centrada")
-                : fmt::format("ref. +{:.1f}f {}", std::abs(move), move > 0 ? "despues" : "antes");
-            label(fmt::format("#{} ({:.0f}%): {:.0f}% de acierto, {}", rows[i].n,
+            auto tip = std::abs(move) < 0.5 ? std::string("good reference")
+                : fmt::format("aim {:.1f}f {}", std::abs(move), move > 0 ? "later" : "earlier");
+            label(fmt::format("#{} ({:.0f}%): {:.0f}% hit rate, {}", rows[i].n,
                 state().end > 0 ? r.time * 100 / state().end : 0.0, rows[i].chance * 100, tip),
-                {190.f, 120.f - i * 20.f}, 0.33f, tierColor(tierOf(r.window)));
+                {CX, 145.f - i * 24.f}, 0.33f, tierColor(tierOf(r.window)));
         }
     }
 
-    void cycle(char const* key, char const* title, std::vector<std::string> values, float y) {
-        auto now = Mod::get()->getSettingValue<std::string>(key);
-        button(m_pageMenu, fmt::format("{}: {}", title, now), {105.f, y}, [this, key, values, now] {
+    void change(Opt const& o, int dir) {
+        auto mod = Mod::get();
+        if (o.type == 'b') mod->setSettingValue<bool>(o.key, !mod->getSettingValue<bool>(o.key));
+        else if (o.type == 'i') mod->setSettingValue<int64_t>(o.key, static_cast<int64_t>(std::clamp(
+            static_cast<double>(mod->getSettingValue<int64_t>(o.key)) + dir * o.step, o.lo, o.hi)));
+        else if (o.type == 'f') mod->setSettingValue<double>(o.key,
+            std::clamp(mod->getSettingValue<double>(o.key) + dir * o.step, o.lo, o.hi));
+        else if (o.type == 's') {
+            std::vector<std::string> values;
+            std::string all = o.choices;
+            for (size_t a = 0; a <= all.size();) {
+                auto b = std::min(all.find('|', a), all.size());
+                values.push_back(all.substr(a, b - a));
+                a = b + 1;
+            }
+            auto now = mod->getSettingValue<std::string>(o.key);
             auto it = std::find(values.begin(), values.end(), now);
             size_t i = it == values.end() ? 0 : (it - values.begin() + 1) % values.size();
-            Mod::get()->setSettingValue<std::string>(key, values[i]);
-            later();
-        });
-    }
-
-    void toggle(char const* key, char const* title, CCPoint pos) {
-        bool on = Mod::get()->getSettingValue<bool>(key);
-        button(m_pageMenu, fmt::format("{}: {}", title, on ? "si" : "no"), pos, [this, key, on] {
-            Mod::get()->setSettingValue<bool>(key, !on);
-            state().markersDirty = true;
-            later();
-        });
+            mod->setSettingValue<std::string>(o.key, values[i]);
+        }
+        state().markersDirty = true;
+        later();
     }
 
     void options() {
-        cycle("precision", "Precision", {"Rapida", "Normal", "Maxima"}, 180.f);
-        cycle("subframe", "CBF", {"No", "1/2", "1/4", "1/8", "1/16"}, 145.f);
-        cycle("precision-shows", "Abajo", {"Nivel", "Acumulada"}, 110.f);
-        toggle("releases", "Releases", {105.f, 75.f});
-        toggle("skip-tap-releases", "Saltar tap", {105.f, 40.f});
-        toggle("markers", "Aros", {285.f, 180.f});
-        toggle("tiers", "Rangos", {285.f, 145.f});
-        toggle("feedback", "Timing", {285.f, 110.f});
-        toggle("intro", "Intro", {285.f, 75.f});
-        toggle("hide-level", "Turbo", {285.f, 40.f});
-        toggle("timing-bar", "Barra", {105.f, 12.f});
-        toggle("heatbar", "Franja calor", {285.f, 12.f});
+        size_t total = std::size(OPTIONS), pages = (total + OPT_ROWS - 1) / OPT_ROWS;
+        m_optPage = std::min(m_optPage, pages - 1);
+        for (size_t row = 0; row < OPT_ROWS; ++row) {
+            size_t i = m_optPage * OPT_ROWS + row;
+            if (i >= total) break;
+            Opt const& o = OPTIONS[i];
+            float y = 236.f - row * 25.f;
+            label(o.label, {120.f, y}, 0.33f, {255, 255, 255}, 170.f, 0.f);
+            button(m_menu, "!", {432.f, y}, 20.f, [&o] { FLAlertLayer::create(o.label, o.help, "OK")->show(); },
+                "GJ_button_02.png");
+            if (o.type == 'b') {
+                bool on = Mod::get()->getSettingValue<bool>(o.key);
+                button(m_menu, on ? "On" : "Off", {370.f, y}, 50.f, [this, &o] { change(o, 1); },
+                    on ? "GJ_button_01.png" : "GJ_button_06.png");
+            } else if (o.type == 's') {
+                button(m_menu, Mod::get()->getSettingValue<std::string>(o.key), {370.f, y}, 90.f, [this, &o] { change(o, 1); });
+            } else if (o.type == 't') {
+                button(m_menu, "Edit", {370.f, y}, 50.f, [] { openSettingsPopup(Mod::get()); }, "GJ_button_04.png");
+            } else {
+                auto value = o.type == 'i' ? std::to_string(Mod::get()->getSettingValue<int64_t>(o.key))
+                                           : fmt::format("{:.4g}", Mod::get()->getSettingValue<double>(o.key));
+                button(m_menu, "-", {335.f, y}, 20.f, [this, &o] { change(o, -1); });
+                label(value, {370.f, y}, 0.35f, {255, 230, 120}, 44.f);
+                button(m_menu, "+", {405.f, y}, 20.f, [this, &o] { change(o, 1); });
+            }
+        }
+        button(m_menu, "<", {220.f, 28.f}, 30.f, [this, pages] { m_optPage = (m_optPage + pages - 1) % pages; later(); });
+        label(fmt::format("Page {}/{}", m_optPage + 1, pages), {CX, 28.f}, 0.35f);
+        button(m_menu, ">", {340.f, 28.f}, 30.f, [this, pages] { m_optPage = (m_optPage + 1) % pages; later(); });
     }
 
 public:

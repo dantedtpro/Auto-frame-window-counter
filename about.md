@@ -1,2 +1,2 @@
 # Auto Frame Window Counter
-Herramienta de practica y analisis. **No la uses para records ni leaderboards.**
+For practice and analysis only. **Do not use it for records or leaderboards.**

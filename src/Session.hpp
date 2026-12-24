@@ -48,6 +48,12 @@ inline std::filesystem::path saveDir() { return std::filesystem::path(geode::Mod
 inline std::filesystem::path configDir() { return std::filesystem::path(geode::Mod::get()->getConfigDir().native()); }
 inline std::string utf(std::filesystem::path const& p) { auto u = p.u8string(); return {u.begin(), u.end()}; }
 
+struct FoundMacro {
+    std::filesystem::path path;
+    std::string name, folder;
+    std::filesystem::file_time_type time;
+};
+
 enum class Mode { Record, Play, Analyze };
 
 struct Fix { double press, release; int kind; }; // 0 mover, 1 saltear, 2 micro-click
@@ -88,6 +94,9 @@ struct State {
     cocos2d::CCPoint camera;
     float zoom = 1;
     std::map<double, std::string> notes; // nota pendiente por tiempo del click
+    int align = 0, bestTick = -1; // macro offset search
+    double bestOffset = 0;
+    bool autoReplay = false;
     int phase = 0; // 3 probando arreglo, 4 buscando donde muere            // 0 ventana, 1 click de mas, 2 ruta
     std::vector<int> cands, counts;
     size_t follow = 0;        // click siguiente (ruta)
@@ -126,7 +135,8 @@ uint64_t levelHash(std::vector<Obj> const& list);
 void deathReport();
 std::vector<Click> clickList();
 void exportReport();
-void importMacro();
+void scanMacros(geode::Function<void(std::vector<FoundMacro>)> done);
+bool useMacro(std::filesystem::path const& path);
 void forgetImport();
 void removeMacro(GJGameLevel* level);
 void saveResults(GJGameLevel* level);

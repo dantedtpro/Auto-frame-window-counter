@@ -37,7 +37,7 @@ static void markStale(Change const& c) {
     if (!n) return;
     s.changedId = c.id;
     s.markersDirty = true;
-    Notification::create(fmt::format("Objeto {} cambiado: {} clicks desactualizados", c.id, n),
+    Notification::create(fmt::format("Object {} changed: {} clicks outdated", c.id, n),
         NotificationIcon::Warning)->show();
 }
 
@@ -69,7 +69,7 @@ void watchLevel() {
     if (!c.any) return;
     s.objects = std::move(now);
     markStale(c);
-    if (Mod::get()->getSettingValue<std::string>("reactive") != "Marcar") reanalyze();
+    if (Mod::get()->getSettingValue<std::string>("reactive") != "Mark") reanalyze();
 }
 
 } // namespace afw

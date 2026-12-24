@@ -40,7 +40,7 @@ class $modify(GJBaseGameLayer) {
                 afw::stepBusy(this);
             } while (analyzing && afw::state().mode == afw::Mode::Analyze &&
                      std::chrono::steady_clock::now() - start < budget);
-            if (analyzing && afw::busy() && afw::inEditor()) { // la vista no se mueve
+            if (afw::state().mode == afw::Mode::Analyze && afw::inEditor()) { // la vista no se mueve
                 auto& s = afw::state();
                 m_objectLayer->setPosition(s.camera);
                 m_objectLayer->setScale(s.zoom);
@@ -221,7 +221,7 @@ class $modify(AFWEditor, LevelEditorLayer) {
 class $modify(EditorUI) {
     void onStopPlaytest(CCObject* sender) {
         // sender != nullptr: lo toco el usuario, se cancela todo
-        if (sender && afw::busy()) return afw::stopBusy("Cancelado");
+        if (sender && afw::busy()) return afw::stopBusy("Cancelled");
         EditorUI::onStopPlaytest(sender);
     }
 };
