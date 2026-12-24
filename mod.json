@@ -1,0 +1,365 @@
+{
+  "geode": "6.1.0",
+  "gd": {
+    "win": "2.2091"
+  },
+  "id": "dantedtpro.auto-frame-window",
+  "name": "Auto Frame Window Counter",
+  "version": "v0.10.1",
+  "developer": "dantedtpro",
+  "description": "Mide frame windows reproduciendo tu run. Solo practica/analisis.",
+  "settings": {
+    "precision": {
+      "name": "Precision",
+      "type": "string",
+      "one-of": [
+        "Rapida",
+        "Normal",
+        "Maxima"
+      ],
+      "default": "Normal",
+      "description": "Rapida: busca los bordes por saltos (supone ventana continua). Normal: paso a paso. Maxima: prueba todo el rango y detecta ventanas partidas (*)."
+    },
+    "subframe": {
+      "name": "Decimales (CBF, experimental)",
+      "type": "string",
+      "one-of": [
+        "No",
+        "1/2",
+        "1/4",
+        "1/8",
+        "1/16"
+      ],
+      "default": "No"
+    },
+    "max-window": {
+      "name": "Dejar de medir si supera (frames)",
+      "type": "int",
+      "default": 12,
+      "min": 1,
+      "max": 60
+    },
+    "survive-frames": {
+      "name": "Frames a sobrevivir",
+      "type": "int",
+      "default": 120,
+      "min": 1,
+      "max": 2400
+    },
+    "until-next": {
+      "name": "Contar desde el siguiente input",
+      "type": "bool",
+      "default": true,
+      "description": "Si: llegar al siguiente input y sobrevivir esos frames. No: sobrevivir esos frames desde el click."
+    },
+    "releases": {
+      "name": "Medir releases",
+      "type": "bool",
+      "default": true
+    },
+    "perfect": {
+      "name": "Frame perfect si es <=",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.0625,
+      "max": 4.0
+    },
+    "speed": {
+      "name": "Ms de analisis por frame",
+      "type": "int",
+      "default": 50,
+      "min": 5,
+      "max": 250,
+      "description": "Mas alto = mas rapido, pero el juego se ve trabado."
+    },
+    "overlay": {
+      "name": "Overlay",
+      "type": "bool",
+      "default": true
+    },
+    "scale": {
+      "name": "Escala",
+      "type": "float",
+      "default": 0.5,
+      "min": 0.2,
+      "max": 1.5
+    },
+    "opacity": {
+      "name": "Opacidad",
+      "type": "int",
+      "default": 200,
+      "min": 30,
+      "max": 255
+    },
+    "key-analyze": {
+      "name": "Analizar / cancelar",
+      "type": "keybind",
+      "default": "F6",
+      "category": "gameplay"
+    },
+    "key-play": {
+      "name": "Reproducir macro / parar",
+      "type": "keybind",
+      "default": "F7",
+      "category": "gameplay"
+    },
+    "skip-tap-releases": {
+      "name": "Saltar releases de cubo/bola/UFO/spider",
+      "type": "bool",
+      "default": true,
+      "description": "Analisis mucho mas rapido. Apagalo si soltar antes cambia algo."
+    },
+    "hide-level": {
+      "name": "Ocultar nivel al analizar",
+      "type": "bool",
+      "default": true,
+      "description": "Menos dibujo, analisis mas rapido."
+    },
+    "markers": {
+      "name": "Aros con la ventana en el nivel",
+      "type": "bool",
+      "default": true
+    },
+    "ring-max": {
+      "name": "Aros solo si la ventana es <=",
+      "type": "float",
+      "default": 12,
+      "min": 1,
+      "max": 60
+    },
+    "tiers": {
+      "name": "Contador por rangos de frames",
+      "type": "bool",
+      "default": true
+    },
+    "feedback": {
+      "name": "Mostrar tu timing (antes/tarde)",
+      "type": "bool",
+      "default": true
+    },
+    "intro": {
+      "name": "Pantalla de inicio en el replay",
+      "type": "bool",
+      "default": true
+    },
+    "intro-seconds": {
+      "name": "Duracion de la pantalla inicial (s)",
+      "type": "float",
+      "default": 3,
+      "min": 1,
+      "max": 30
+    },
+    "respawn": {
+      "name": "L*: segundos de respawn",
+      "type": "float",
+      "default": 1,
+      "min": 0,
+      "max": 5
+    },
+    "target-hours": {
+      "name": "L*: horas objetivo",
+      "type": "float",
+      "default": 24,
+      "min": 1,
+      "max": 1000
+    },
+    "nerve": {
+      "name": "L*: constante de nervios (0 = apagado)",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 1
+    },
+    "fatigue": {
+      "name": "L*: constante de fatiga (0 = apagado)",
+      "type": "float",
+      "default": 0,
+      "min": 0,
+      "max": 1
+    },
+    "timing-bar": {
+      "name": "Barra de timing (solo practica y editor)",
+      "type": "bool",
+      "default": true
+    },
+    "bar-frames": {
+      "name": "Barra: frames de anticipacion",
+      "type": "int",
+      "default": 120,
+      "min": 30,
+      "max": 480
+    },
+    "death-report": {
+      "name": "Decir por cuanto moriste",
+      "type": "bool",
+      "default": true
+    },
+    "heatbar": {
+      "name": "Franja de calor arriba",
+      "type": "bool",
+      "default": false
+    },
+    "import-offset": {
+      "name": "Macro importada: ajuste en frames",
+      "type": "int",
+      "default": 0,
+      "min": -8,
+      "max": 8,
+      "description": "Si la macro muere o se desvia, proba -1 o +1 y volve a importar."
+    },
+    "find-extra": {
+      "name": "Detectar clicks de mas",
+      "type": "bool",
+      "default": true
+    },
+    "route": {
+      "name": "Buscar ruta mas facil (lento)",
+      "type": "bool",
+      "default": false
+    },
+    "reactive": {
+      "name": "Al editar el nivel",
+      "type": "string",
+      "one-of": [
+        "Marcar",
+        "Recalcular",
+        "Reparar"
+      ],
+      "default": "Reparar"
+    },
+    "repair-range": {
+      "name": "Reparar: buscar hasta +- frames",
+      "type": "int",
+      "default": 8,
+      "min": 1,
+      "max": 30
+    },
+    "chain": {
+      "name": "Ventanas encadenadas (lento)",
+      "type": "bool",
+      "default": false
+    },
+    "key-recalc": {
+      "name": "Recalcular lo desactualizado",
+      "type": "keybind",
+      "default": "F9",
+      "category": "editor"
+    },
+    "auto-editor": {
+      "name": "Editor: analizar solo al terminar de probar",
+      "type": "bool",
+      "default": true
+    },
+    "fast-start": {
+      "name": "Analisis rapido (arrancar cerca del click)",
+      "type": "bool",
+      "default": true,
+      "description": "Modo juego. Comprueba que repita igual; en niveles con muchos triggers apagalo si dudas."
+    },
+    "video-title": {
+      "name": "Video y HUD",
+      "type": "title"
+    },
+    "intro-title": {
+      "name": "Intro: titulo (vacio = nombre del nivel)",
+      "type": "string",
+      "default": ""
+    },
+    "intro-subtitle": {
+      "name": "Intro: subtitulo",
+      "type": "string",
+      "default": ""
+    },
+    "intro-legend": {
+      "name": "Intro: leyenda de rangos",
+      "type": "bool",
+      "default": true
+    },
+    "show-ms": {
+      "name": "HUD: ms y Hz del ultimo click",
+      "type": "bool",
+      "default": true
+    },
+    "ms-seconds": {
+      "name": "HUD: segundos que duran los ms",
+      "type": "float",
+      "default": 1.5,
+      "min": 0.2,
+      "max": 10
+    },
+    "show-precision": {
+      "name": "HUD: precision y % abajo",
+      "type": "bool",
+      "default": true
+    },
+    "precision-shows": {
+      "name": "HUD: numero de abajo",
+      "type": "string",
+      "one-of": [
+        "Nivel",
+        "Acumulada"
+      ],
+      "default": "Nivel"
+    },
+    "show-percent": {
+      "name": "HUD: porcentaje arriba",
+      "type": "bool",
+      "default": true
+    },
+    "rings-after-pass": {
+      "name": "Aros recien al pasar (modo juego)",
+      "type": "bool",
+      "default": true
+    },
+    "video-fps": {
+      "name": "Video: FPS",
+      "type": "int",
+      "default": 60,
+      "min": 30,
+      "max": 240
+    },
+    "video-height": {
+      "name": "Video: altura en pixeles",
+      "type": "int",
+      "default": 1080,
+      "min": 480,
+      "max": 2160
+    },
+    "video-audio": {
+      "name": "Video: agregar la cancion",
+      "type": "bool",
+      "default": true
+    },
+    "key-video": {
+      "name": "Grabar video / cancelar",
+      "type": "keybind",
+      "default": "F10",
+      "category": "gameplay"
+    },
+    "show-notes": {
+      "name": "HUD: aclaraciones arriba a la derecha",
+      "type": "bool",
+      "default": true
+    },
+    "note-seconds": {
+      "name": "HUD: segundos que duran las aclaraciones",
+      "type": "float",
+      "default": 3,
+      "min": 0.5,
+      "max": 15
+    },
+    "note-samples": {
+      "name": "Aclaraciones: muestras por click (0 = no medir)",
+      "type": "int",
+      "default": 4,
+      "min": 0,
+      "max": 12,
+      "description": "Mide cada click con el anterior en distintas posiciones. Mas muestras = mas lento."
+    }
+  },
+  "resources": {
+    "sprites": [
+      "resources/afw-button.png"
+    ]
+  }
+}
