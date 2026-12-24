@@ -1,4 +1,5 @@
 #include "Session.hpp"
+#include <Geode/ui/ColorPickPopup.hpp>
 #include <Geode/ui/GeodeUI.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/ScrollLayer.hpp>
@@ -72,9 +73,9 @@ class MenuPopup : public Popup {
 
     void drawTabs() {
         m_tabs->removeAllChildren();
-        char const* names[] = {"Home", "Macros", "Clicks", "Heatmap", "Train", "Options"};
-        for (int i = 0; i < 6; ++i)
-            button(m_tabs, names[i], {58.f, 228.f - i * 38.f}, 92.f, [this, i] { s_tab = i; later(); },
+        char const* names[] = {"Home", "Macros", "Clicks", "Heatmap", "Train", "Options", "Bands"};
+        for (int i = 0; i < 7; ++i)
+            button(m_tabs, names[i], {58.f, 232.f - i * 34.f}, 92.f, [this, i] { s_tab = i; later(); },
                 i == s_tab ? "GJ_button_02.png" : "GJ_button_04.png");
     }
 
@@ -96,6 +97,7 @@ class MenuPopup : public Popup {
             case 3: heatmap(); break;
             case 4: train(); break;
             case 5: options(); break;
+            case 6: bandsPage(); break;
             default: home();
         }
     }
@@ -111,11 +113,11 @@ class MenuPopup : public Popup {
     void home() {
         auto const& results = state().results;
         double hardest = 0;
-        int counts[TIERS] = {}, valid = 0, perfects = 0;
+        std::vector<int> counts(tiers()); int valid = 0, perfects = 0;
         for (auto const& r : results) {
             if (!r.valid()) continue;
             ++valid;
-            ++counts[tierOf(r.window)];
+            if (int t = tierOf(r.window); t >= 0) ++counts[t];
             if (r.window <= Mod::get()->getSettingValue<double>("perfect")) ++perfects;
             if (hardest == 0 || r.window < hardest) hardest = r.window;
         }
@@ -124,14 +126,15 @@ class MenuPopup : public Popup {
         label(done ? fmt::format("{:.2f}", state().lstar) : "Not analyzed", {CX, 212.f}, 0.85f);
         label(done ? fmt::format("{} clicks  |  hardest {:.3g}f  |  {} frame perfects", valid, hardest, perfects)
                    : "Play the level once, or pick a file in Macros", {CX, 188.f}, 0.35f);
-        for (int i = 0; i < TIERS; ++i) {
-            int t = TIERS - 1 - i;
-            float x = 136.f + i * 36.f;
-            auto chip = CCLayerColor::create({0, 0, 0, 100}, 32.f, 40.f);
-            chip->setPosition({x - 16.f, 130.f});
+        float step = 324.f / tiers();
+        for (int i = 0; i < tiers(); ++i) {
+            int t = tiers() - 1 - i;
+            float x = 118.f + step * (i + 0.5f);
+            auto chip = CCLayerColor::create({0, 0, 0, 100}, step - 4, 40.f);
+            chip->setPosition({x - (step - 4) / 2, 130.f});
             m_page->addChild(chip, -1);
-            label(tierShort(t), {x, 160.f}, 0.28f, tierColor(t), 30.f);
-            label(std::to_string(counts[t]), {x, 142.f}, 0.45f, tierColor(t), 30.f);
+            label(tierShort(t), {x, 160.f}, 0.28f, tierColor(t), step - 6);
+            label(std::to_string(counts[t]), {x, 142.f}, 0.45f, tierColor(t), step - 6);
         }
         button(m_menu, "Analyze", {170.f, 100.f}, 100.f, [this] { run(toggleAnalysis); });
         button(m_menu, "Replay", {280.f, 100.f}, 100.f, [this] { run(togglePlayback); });
@@ -270,6 +273,52 @@ class MenuPopup : public Popup {
                 state().end > 0 ? r.time * 100 / state().end : 0.0, rows[i].chance * 100, tip),
                 {CX, 145.f - i * 24.f}, 0.33f, tierColor(tierOf(r.window)));
         }
+    }
+
+    void changed() { saveBands(); state().markersDirty = true; later(); }
+
+    void bandsPage() {
+        label("Color", {135.f, 240.f}, 0.3f);
+        label("From", {200.f, 240.f}, 0.3f);
+        label("To", {300.f, 240.f}, 0.3f);
+        label("Show", {385.f, 240.f}, 0.3f);
+        for (int i = 0; i < std::min(tiers(), 12); ++i) {
+            float y = 224.f - i * 16.f;
+            auto swatch = CCLayerColor::create({bands()[i].color.r, bands()[i].color.g, bands()[i].color.b, 255}, 22.f, 13.f);
+            auto pick = CCMenuItemExt::createSpriteExtra(swatch, [this, i](auto) {
+                auto popup = ColorPickPopup::create(bands()[i].color);
+                popup->setCallback([self = Ref(this), i](ccColor4B const& c) {
+                    if (i < tiers()) bands()[i].color = {c.r, c.g, c.b};
+                    self->changed();
+                });
+                popup->show();
+            });
+            pick->setPosition({135.f, y});
+            m_menu->addChild(pick);
+            for (int side = 0; side < 2; ++side) {
+                float x = side ? 300.f : 200.f;
+                auto value = side ? bands()[i].hi : bands()[i].lo;
+                auto move = [this, i, side](double d) {
+                    auto& v = side ? bands()[i].hi : bands()[i].lo;
+                    v = std::clamp((v >= 999 ? 13.0 : v) + d, 0.0, 999.0);
+                    changed();
+                };
+                button(m_menu, "-", {x - 34.f, y}, 14.f, [move] { move(-0.5); });
+                label(value >= 999 ? std::string("max") : fmt::format("{:g}", value), {x, y}, 0.32f, tierColor(i), 40.f);
+                button(m_menu, "+", {x + 34.f, y}, 14.f, [move] { move(0.5); });
+            }
+            button(m_menu, bands()[i].on ? "On" : "Off", {385.f, y}, 30.f, [this, i] { bands()[i].on = !bands()[i].on; changed(); },
+                bands()[i].on ? "GJ_button_01.png" : "GJ_button_06.png");
+            button(m_menu, "X", {430.f, y}, 16.f, [this, i] {
+                if (tiers() > 1) bands().erase(bands().begin() + i);
+                changed();
+            }, "GJ_button_06.png");
+        }
+        button(m_menu, "Add band", {220.f, 24.f}, 80.f, [this] {
+            if (tiers() < 12) bands().push_back({12, 14, {255, 255, 255}, true});
+            changed();
+        });
+        button(m_menu, "Reset", {340.f, 24.f}, 70.f, [this] { resetBands(); changed(); }, "GJ_button_04.png");
     }
 
     void change(Opt const& o, int dir) {

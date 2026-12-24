@@ -94,6 +94,10 @@ struct State {
     cocos2d::CCPoint camera;
     float zoom = 1;
     std::map<double, std::string> notes; // nota pendiente por tiempo del click
+    std::vector<double> targets; // solo estos clicks (al editar)
+    bool converged = false;      // la prueba volvio al recorrido original
+    double settle = 0;
+    StartPosObject* startPos = nullptr;
     int align = 0, bestTick = -1; // macro offset search
     double bestOffset = 0;
     bool autoReplay = false;
@@ -125,6 +129,7 @@ bool inEditor();
 void save(GJGameLevel* level, Run const& run);
 Run load(GJGameLevel* level);
 std::string overlayText();
+float progress();
 void loadResults(GJGameLevel* level);
 void updatePrecision();
 void reanalyze();
@@ -140,9 +145,15 @@ bool useMacro(std::filesystem::path const& path);
 void forgetImport();
 void removeMacro(GJGameLevel* level);
 void saveResults(GJGameLevel* level);
-constexpr int TIERS = 9;
+struct Band { double lo, hi; cocos2d::ccColor3B color; bool on; };
+std::vector<Band>& bands();
+void saveBands();
+void resetBands();
+int tiers();
 int tierOf(double window);
-char const* tierShort(int tier);
+std::string tierShort(int tier);
+std::string soundFile(double window);
+void videoSound(std::string const& file);
 void restart();
 void fastClear();
 bool fastChecking();

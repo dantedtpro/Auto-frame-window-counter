@@ -5,7 +5,7 @@
   },
   "id": "dantedtpro.auto-frame-window",
   "name": "Auto Frame Window Counter",
-  "version": "v1.0.1",
+  "version": "v1.1.0",
   "developer": "dantedtpro",
   "description": "Measures frame windows by replaying your run or a macro. For practice and analysis only.",
   "settings": {
@@ -83,13 +83,13 @@
       "type": "bool",
       "default": true
     },
-    "speed": {
+    "speed-ms": {
       "name": "Analysis ms per frame",
       "description": "Time spent analyzing for every frame drawn. Higher is faster but the game looks choppy.",
       "type": "int",
-      "default": 50,
+      "default": 150,
       "min": 5,
-      "max": 250
+      "max": 500
     },
     "auto-replay": {
       "name": "Replay when finished",
@@ -97,19 +97,25 @@
       "type": "bool",
       "default": true
     },
-    "note-samples": {
+    "note-count": {
       "name": "Note samples",
       "description": "Measures each click with the previous one in several positions, to write notes such as '50% of the time'. 0 turns this off and is much faster.",
       "type": "int",
-      "default": 4,
+      "default": 0,
       "min": 0,
       "max": 12
+    },
+    "early-exit": {
+      "name": "Skip repeated gameplay",
+      "description": "Ends an attempt as soon as the player is exactly back on the original path, since the rest will play out the same. Much faster.",
+      "type": "bool",
+      "default": true
     },
     "find-extra": {
       "name": "Find unneeded clicks",
       "description": "Also tries the level without each click and marks the ones you can remove.",
       "type": "bool",
-      "default": true
+      "default": false
     },
     "route": {
       "name": "Easiest route",
@@ -225,11 +231,11 @@
       "type": "bool",
       "default": true
     },
-    "timing-bar": {
+    "rhythm-bar": {
       "name": "Timing bar",
       "description": "Rhythm bar that shows the next window coming. Practice mode and editor only.",
       "type": "bool",
-      "default": true
+      "default": false
     },
     "bar-frames": {
       "name": "Timing bar lead (frames)",
@@ -250,6 +256,20 @@
       "description": "Tells you if your click was early or late compared with the measured window.",
       "type": "bool",
       "default": true
+    },
+    "window-sound": {
+      "name": "Window sound",
+      "description": "Plays a sound when each frame window appears. Each size has its own sound.",
+      "type": "bool",
+      "default": true
+    },
+    "sound-volume": {
+      "name": "Sound volume",
+      "description": "Volume of the window sounds.",
+      "type": "float",
+      "default": 1.0,
+      "min": 0,
+      "max": 2
     },
     "death-report": {
       "name": "Death reason",
@@ -437,7 +457,11 @@
   },
   "resources": {
     "sprites": [
-      "resources/afw-button.png"
+      "resources/afw-button.png",
+      "resources/ring.png"
+    ],
+    "files": [
+      "resources/sfx/*.mp3"
     ]
   }
 }

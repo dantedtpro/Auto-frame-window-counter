@@ -1,5 +1,6 @@
 #include "Session.hpp"
 #include <Geode/binding/EditorUI.hpp>
+#include <Geode/binding/FMODAudioEngine.hpp>
 
 using namespace geode::prelude;
 
@@ -48,14 +49,17 @@ static void drawMarkers(GJBaseGameLayer* layer) {
         auto c = tierColor(tierOf(r.window));
         auto one = CCNode::create();
         one->setTag(static_cast<int>(r.time)); // para mostrarlo recien al pasar
-        auto ring = CCDrawNode::create();
-        ring->drawCircle({r.x, r.y}, 10.f, {0, 0, 0, 0}, 2.5f, {c.r / 255.f, c.g / 255.f, c.b / 255.f, 1.f}, 32);
-        one->addChild(ring);
+        if (auto ring = CCSprite::create("ring.png"_spr)) {
+            ring->setScale(26.f / ring->getContentWidth());
+            ring->setColor(c);
+            ring->setPosition({r.x, r.y});
+            one->addChild(ring);
+        }
         auto label = CCLabelBMFont::create(fmt::format("{}{:.3g}{}", r.stale ? "~" : "", r.window, r.tag).c_str(), "bigFont.fnt");
-        label->setScale(0.35f);
+        label->setScale(0.42f);
         label->setColor(c);
         label->setAnchorPoint({1.f, 0.5f});
-        label->setPosition({r.x - 13.f, r.y});
+        label->setPosition({r.x - 15.f, r.y});
         one->addChild(label);
         root->addChild(one);
     }
@@ -73,8 +77,9 @@ static void drawBar(CCNode* parent) {
     draw->clear();
     auto& s = state();
     auto pl = PlayLayer::get();
-    bool allowed = inEditor() || (pl && pl->m_isPracticeMode);
-    if (!allowed || busy() || !setting<bool>("timing-bar")) return;
+    bool allowed = (inEditor() && LevelEditorLayer::get()->m_playbackMode == PlaybackMode::Playing) ||
+        (pl && pl->m_isPracticeMode);
+    if (!allowed || busy() || !setting<bool>("rhythm-bar")) return;
     double ahead = setting<int64_t>("bar-frames");
     auto win = CCDirector::get()->getWinSize();
     float cursor = win.width / 2 - 100, y = 40, k = static_cast<float>(220 / ahead);
@@ -163,7 +168,7 @@ void refreshVisuals(GJBaseGameLayer* layer) {
             label->setID(id);
             hud->addChild(label);
         };
-        for (int i = 0; i < TIERS; ++i) add(fmt::format("tier-{}", i));
+        for (int i = 0; i < 12; ++i) add(fmt::format("tier-{}", i));
         for (auto id : {"ms", "hz", "share", "lstar", "percent", "info"}) add(id);
         parent->addChild(hud, 1000);
     }
@@ -185,19 +190,34 @@ void refreshVisuals(GJBaseGameLayer* layer) {
         label->setPosition(pos);
     };
 
-    bool has = !s.results.empty() && s.mode != Mode::Analyze;
+    // en el editor el contador solo se ve mientras probas
+    bool has = !s.results.empty() && s.mode != Mode::Analyze &&
+        (!inEditor() || LevelEditorLayer::get()->m_playbackMode == PlaybackMode::Playing);
     float y = win.height - 3;
-    int count[TIERS] = {};
+    int count[12] = {};
     Result const* last = nullptr;
     for (auto const& r : s.results) {
         if (!r.valid() || !passed(r)) continue;
-        ++count[tierOf(r.window)];
+        int t = tierOf(r.window);
+        if (t >= 0 && t < 12) ++count[t];
         if (!last || r.time > last->time) last = &r;
     }
-    for (int i = TIERS - 1; i >= 0; --i) {
-        put(fmt::format("tier-{}", i), has && setting<bool>("tiers") ? fmt::format("{}: {}", tierShort(i), count[i]) : "",
+    // sonido al aparecer cada ventana
+    static double heard = -1;
+    if (s.tick < heard) heard = -1;
+    if (has && last && last->time > heard) {
+        heard = last->time;
+        if (s.tick - last->time < 60 && setting<bool>("window-sound")) {
+            auto file = soundFile(last->window);
+            FMODAudioEngine::sharedEngine()->playEffect(file, 1.f, 0.f, static_cast<float>(setting<double>("sound-volume")));
+            videoSound(file);
+        }
+    }
+    for (int i = 11; i >= 0; --i) {
+        bool on = has && setting<bool>("tiers") && i < tiers() && bands()[i].on;
+        put(fmt::format("tier-{}", i), on ? fmt::format("{}: {}", tierShort(i), count[i]) : "",
             {4.f, y}, {0.f, 1.f}, tierColor(i), 1.f);
-        y -= line;
+        if (on) y -= line;
     }
     // ms y Hz del ultimo click: aparece, dura y se reemplaza
     bool show = has && setting<bool>("show-ms") && last &&
@@ -222,8 +242,30 @@ void refreshVisuals(GJBaseGameLayer* layer) {
 
     drawNote(hud, scale);
 
-    // estado y avisos, abajo a la derecha (nunca en el video)
-    put("info", recording() ? "" : overlayText(), {win.width - 4, 3.f}, {1.f, 0.f}, {255, 255, 255}, 0.55f);
+    // progreso del analisis: panel abajo al centro
+    auto panel = static_cast<CCLayerColor*>(hud->getChildByID("panel"));
+    if (!panel) {
+        panel = CCLayerColor::create({0, 0, 0, 200}, 260.f, 52.f);
+        panel->setID("panel");
+        auto bar = CCLayerColor::create({110, 230, 130, 255}, 240.f, 5.f);
+        bar->setID("fill");
+        bar->setPosition({10.f, 6.f});
+        panel->addChild(bar);
+        hud->addChild(panel, -1);
+    }
+    bool analyzing = s.mode == Mode::Analyze && !recording();
+    panel->setVisible(analyzing);
+    panel->setPosition({win.width / 2 - 130.f, 6.f});
+    panel->getChildByID("fill")->setScaleX(progress());
+    static_cast<CCLayerColor*>(panel->getChildByID("fill"))->ignoreAnchorPointForPosition(false);
+    panel->getChildByID("fill")->setAnchorPoint({0.f, 0.f});
+    auto info = static_cast<CCLabelBMFont*>(hud->getChildByID("info"));
+    put("info", recording() ? "" : overlayText(),
+        analyzing ? CCPoint{win.width / 2, 36.f} : CCPoint{win.width - 4, 3.f},
+        analyzing ? CCPoint{0.5f, 0.5f} : CCPoint{1.f, 0.f}, {255, 255, 255}, 0.55f);
+    info->setScale(analyzing ? 0.36f : scale * 0.55f);
+    info->setOpacity(255);
+    info->setAlignment(kCCTextAlignmentCenter);
 }
 
 void showIntro(GJBaseGameLayer* layer) {
@@ -258,13 +300,14 @@ void showIntro(GJBaseGameLayer* layer) {
     if (setting<bool>("intro-legend")) {
         float x = win.width - 4, rw = win.width * 0.43f, row = h / 19.5f, y = h - row * 0.6f;
         line(div > 1 ? "240Hz \"Frames\" w/ CBF" : "240Hz \"Frames\"", x, y, 0.4f, 1, {255, 255, 255}, rw);
-        static int const lo[] = {0, 1, 2, 3, 4, 5, 6, 8, 10}, hi[] = {1, 2, 3, 4, 5, 6, 8, 10, 12};
-        for (int i = TIERS - 1; i >= 0; --i) {
+        for (int i = tiers() - 1; i >= 0; --i) {
             y -= row;
-            auto fp = lo[i] == 0 ? std::string(">240Hz FP") : fmt::format("<{:.0f}Hz FP", 240.0 / lo[i]);
-            line(fmt::format("{}-{} Frames ({})", lo[i], hi[i], fp), x, y, 0.4f, 1, tierColor(i), rw);
+            auto const& b = bands()[i];
+            auto fp = b.lo <= 0 ? std::string(">240Hz FP") : fmt::format("<{:.0f}Hz FP", 240.0 / b.lo);
+            line(fmt::format("{} Frames ({})", tierShort(i), fp), x, y, 0.4f, 1, tierColor(i), rw);
             y -= row;
-            line(fmt::format("({:.1f}-{:.1f}ms)", lo[i] * 1000 / 240.0, hi[i] * 1000 / 240.0), x, y, 0.4f, 1, tierColor(i), rw);
+            line(b.hi >= 999 ? fmt::format("({:.1f}ms+)", b.lo * 1000 / 240.0)
+                : fmt::format("({:.1f}-{:.1f}ms)", b.lo * 1000 / 240.0, b.hi * 1000 / 240.0), x, y, 0.4f, 1, tierColor(i), rw);
         }
     }
     parent->addChild(card, 2000);

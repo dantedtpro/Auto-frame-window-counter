@@ -26,18 +26,17 @@ uint64_t levelHash(std::vector<Obj> const& list) {
 // marca como viejos los clicks desde el cambio en adelante
 static void markStale(Change const& c) {
     auto& s = state();
-    bool from = false;
-    int n = 0;
-    for (size_t i = 0; i < s.results.size(); ++i) {
-        auto& r = s.results[i];
-        // tambien el click anterior: su ventana depende de lo que viene despues
-        if (r.x >= c.x - 90.f || (i + 1 < s.results.size() && s.results[i + 1].x >= c.x - 90.f)) from = true;
-        if (from) { r.stale = true; ++n; }
-    }
+    if (s.results.empty()) return;
+    // solo el click que pasa por el objeto: el ultimo antes de el
+    size_t pick = 0;
+    for (size_t i = 0; i < s.results.size(); ++i)
+        if (s.results[i].x <= c.x + 30.f) pick = i;
+    s.results[pick].stale = true;
+    int n = 1;
     if (!n) return;
     s.changedId = c.id;
     s.markersDirty = true;
-    Notification::create(fmt::format("Object {} changed: {} clicks outdated", c.id, n),
+    Notification::create(fmt::format("Object {} changed: measuring {} click again", c.id, n),
         NotificationIcon::Warning)->show();
 }
 

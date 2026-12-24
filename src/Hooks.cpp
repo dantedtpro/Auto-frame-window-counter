@@ -29,7 +29,7 @@ class $modify(GJBaseGameLayer) {
             GJBaseGameLayer::update(dt);
         } else {
             // turbo (solo analisis): varios updates por cada frame dibujado
-            auto budget = std::chrono::milliseconds(Mod::get()->getSettingValue<int64_t>("speed"));
+            auto budget = std::chrono::milliseconds(Mod::get()->getSettingValue<int64_t>("speed-ms"));
             auto start = std::chrono::steady_clock::now();
             bool analyzing = afw::state().mode == afw::Mode::Analyze;
             do {

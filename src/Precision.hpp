@@ -30,6 +30,7 @@ inline double precision(std::vector<Timing> const& list, Model const& m = {}) {
     if (list.empty()) return 0;
     double lo = 0, hi = 1;
     while (expectedTime(list, hi, m) > m.target && hi < 1e9) hi *= 2;
+    if (hi >= 1e9) return 0; // no se puede alcanzar (revisar nervios/fatiga)
     for (int k = 0; k < 100; ++k) {
         double mid = (lo + hi) / 2;
         (expectedTime(list, mid, m) > m.target ? lo : hi) = mid;

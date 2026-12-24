@@ -6,7 +6,9 @@ using namespace geode::prelude;
 namespace afw {
 namespace {
 struct Fast {
-    std::vector<CCPoint> ref;          // posicion del jugador por frame, pasada completa
+    struct Snap { CCPoint p1, p2; double v1 = 0, v2 = 0; bool u1 = false, u2 = false, set = false; };
+    std::vector<Snap> ref;             // estado del jugador por frame, pasada completa
+    int same = 0;
     Ref<CheckpointObject> cp, pending;
     int cpTick = 0, pendingTick = 0;
     bool checking = false, bad = false;
@@ -36,17 +38,31 @@ int wanted() {
 void fastClear() { f = {}; }
 bool fastChecking() { return f.checking; }
 
-// cada frame de fisica: guarda la referencia o compara contra ella
+// cada frame de fisica: guarda la referencia, verifica el checkpoint o detecta que volvio al recorrido original
 void fastTick() {
     auto& s = state();
-    auto pl = PlayLayer::get();
-    if (!pl || s.dead || (s.phase != 5 && !f.checking)) return;
-    auto pos = pl->m_player1->getPosition();
+    auto layer = activeLayer();
+    if (!layer || s.dead || s.mode != Mode::Analyze || !layer->m_player1 || !layer->m_player2) return;
+    auto a = layer->m_player1;
+    auto b = layer->m_player2;
+    Fast::Snap now{a->getPosition(), b->getPosition(), a->m_yVelocity, b->m_yVelocity,
+        a->m_isUpsideDown, b->m_isUpsideDown, true};
     size_t t = static_cast<size_t>(s.tick);
     if (s.phase == 5) {
-        if (f.ref.size() <= t) f.ref.resize(t + 1, CCPoint{-1.f, -1.f});
-        f.ref[t] = pos;
-    } else if (t >= f.ref.size() || ccpDistance(pos, f.ref[t]) >= 0.01f) f.bad = true;
+        if (f.ref.size() <= t) f.ref.resize(t + 1);
+        f.ref[t] = now;
+        return;
+    }
+    bool match = false;
+    if (t < f.ref.size() && f.ref[t].set) {
+        auto const& r = f.ref[t];
+        match = ccpDistance(now.p1, r.p1) < 0.001f && ccpDistance(now.p2, r.p2) < 0.001f &&
+            std::abs(now.v1 - r.v1) < 0.001 && std::abs(now.v2 - r.v2) < 0.001 && now.u1 == r.u1 && now.u2 == r.u2;
+    }
+    if (f.checking) { if (!match) f.bad = true; return; }
+    if (s.phase > 2 || !Mod::get()->getSettingValue<bool>("early-exit") || s.tick <= s.settle + 2) { f.same = 0; return; }
+    f.same = match ? f.same + 1 : 0;
+    if (f.same >= 12) s.converged = true;
 }
 
 // despues de cada update: toma el checkpoint
@@ -86,6 +102,7 @@ void fastRestart() {
     auto& s = state();
     auto pl = PlayLayer::get();
     f.pending = nullptr;
+    f.same = 0;
     bool use = enabled() && pl && f.cp && s.phase < 3;
     if (use) {
         pl->m_checkpointArray->removeAllObjects();
