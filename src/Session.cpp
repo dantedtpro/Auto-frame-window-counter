@@ -31,7 +31,7 @@ void closeAttempt(bool completed) {
     if (s.mode != Mode::Record || s.partial || s.last.imported || s.cur.inputs.empty()) return;
     s.cur.end = s.tick;
     s.cur.completed = completed;
-    s.last = s.cur;
+    if (inEditor() || s.last.inputs.empty() || s.cur.end >= s.last.end) s.last = s.cur;
     s.cur = {};
     if (inEditor()) s.fresh = true;
 }
@@ -385,7 +385,9 @@ static bool startRoute() {
 
 static Run const& bestRun(GJBaseGameLayer* layer) {
     auto& s = state();
-    if (!s.partial && !s.last.imported && !s.cur.inputs.empty()) { s.cur.end = s.tick; s.last = s.cur; }
+    if (!s.partial && !s.last.imported && !s.cur.inputs.empty()) { s.cur.end = s.tick;
+        if (inEditor() || s.last.inputs.empty() || s.cur.end >= s.last.end) s.last = s.cur;
+    }
     if (s.last.inputs.empty()) s.last = load(layer->m_level);
     return s.last;
 }
@@ -668,7 +670,7 @@ void removeMacro(GJGameLevel* level) {
 
 void loadResults(GJGameLevel* level) {
     auto& s = state();
-    if (auto run = load(level); run.imported) s.last = run;
+    s.last = load(level); // el run guardado sigue disponible
     auto res = utils::file::readJson(utf(saveDir() / fmt::format("analisis-{}.json", fileKey(level))));
     if (!res) return;
     auto root = res.unwrap();
