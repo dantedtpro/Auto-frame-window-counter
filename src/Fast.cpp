@@ -15,7 +15,7 @@ struct Fast {
 } f;
 
 bool enabled() {
-    return PlayLayer::get() && Mod::get()->getSettingValue<bool>("fast-start");
+    return PlayLayer::get() && Mod::get()->getSettingValue<bool>("checkpoint-start");
 }
 
 // frame donde conviene guardar: antes del rango de prueba y sin botones apretados
@@ -60,7 +60,7 @@ void fastTick() {
             std::abs(now.v1 - r.v1) < 0.001 && std::abs(now.v2 - r.v2) < 0.001 && now.u1 == r.u1 && now.u2 == r.u2;
     }
     if (f.checking) { if (!match) f.bad = true; return; }
-    if (s.phase > 2 || !Mod::get()->getSettingValue<bool>("early-exit") || s.tick <= s.settle + 2) { f.same = 0; return; }
+    if (s.phase > 2 || !Mod::get()->getSettingValue<bool>("skip-repeat") || s.tick <= s.settle + 2) { f.same = 0; return; }
     f.same = match ? f.same + 1 : 0;
     if (f.same >= 12) s.converged = true;
 }

@@ -19,7 +19,7 @@ struct Input {
     int button;
     bool p1, down;
     float x = 0, y = 0;       // posicion del jugador
-    bool hold = false;        // ship/wave/robot/swing: el release importa
+    bool hold = false;        // ship/wave/robot/swing: el release importa (en releases)
 };
 
 struct Run {
@@ -52,6 +52,8 @@ struct FoundMacro {
     std::filesystem::path path;
     std::string name, folder;
     std::filesystem::file_time_type time;
+    std::uintmax_t size = 0;
+    std::string source, type;
 };
 
 enum class Mode { Record, Play, Analyze };
@@ -95,6 +97,8 @@ struct State {
     float zoom = 1;
     std::map<double, std::string> notes; // nota pendiente por tiempo del click
     std::vector<double> targets; // solo estos clicks (al editar)
+    bool held[2][4] = {};        // botones apretados en el intento
+    bool out = false;            // el ultimo click quedo fuera de su ventana
     bool converged = false;      // la prueba volvio al recorrido original
     double settle = 0;
     StartPosObject* startPos = nullptr;
@@ -145,7 +149,7 @@ bool useMacro(std::filesystem::path const& path);
 void forgetImport();
 void removeMacro(GJGameLevel* level);
 void saveResults(GJGameLevel* level);
-struct Band { double lo, hi; cocos2d::ccColor3B color; bool on; };
+struct Band { double lo, hi; cocos2d::ccColor3B color; bool on; std::string name; };
 std::vector<Band>& bands();
 void saveBands();
 void resetBands();

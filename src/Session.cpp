@@ -9,6 +9,10 @@ namespace afw {
 
 State& state() { static State s; return s; }
 
+static bool needReference() {
+    return Mod::get()->getSettingValue<bool>("checkpoint-start") || Mod::get()->getSettingValue<bool>("skip-repeat");
+}
+
 static std::filesystem::path macroPath(GJGameLevel* level);
 
 static std::string fileKey(GJGameLevel* level);
@@ -22,10 +26,12 @@ void startAttempt() {
     s.tick = 0; s.from = 0; s.accum = 0; s.next = 0;
     for (auto& r : s.results) r.hit = false;
     s.dead = s.completed = s.converged = false;
+    for (auto& player : s.held) for (auto& key : player) key = false;
     // un intento desde un start position no sirve como run
     s.partial = !busy() && PlayLayer::get() && PlayLayer::get()->m_startPosObject; s.deathTick = -1;
     s.pending[0].clear(); s.pending[1].clear();
-    if (s.mode == Mode::Record) { s.cur = {}; s.feedback.clear(); }
+    if (s.mode == Mode::Record) { s.cur = {}; }
+    s.out = false;
 }
 
 void closeAttempt(bool completed) {
@@ -40,7 +46,6 @@ void closeAttempt(bool completed) {
 
 static void judge(Input const& in) {
     auto& s = state();
-    if (!Mod::get()->getSettingValue<bool>("feedback")) return;
     Result* best = nullptr;
     for (auto& r : s.results) {
         if (!r.valid() || r.button != in.button || r.p1 != in.p1 || r.down != in.down) continue;
@@ -51,6 +56,8 @@ static void judge(Input const& in) {
     best->habit.add(d);
     best->hit = true;
     bool ok = d >= -best->early - 1e-3 && d <= best->late + 1e-3;
+    s.out = !ok;
+    if (!Mod::get()->getSettingValue<bool>("feedback")) return;
     double out = d > best->late ? d - best->late : -best->early - d;
     s.feedback = ok ? fmt::format("{:+.2f}f OK", d)
         : fmt::format("{:.2f}f {}, {:.2f}f OUT", std::abs(d), d > 0 ? "late" : "early", out) ;
@@ -59,24 +66,29 @@ static void judge(Input const& in) {
 // Por que moriste, comparando con las ventanas medidas
 void deathReport() {
     auto& s = state();
-    if (!Mod::get()->getSettingValue<bool>("death-report")) return;
+    if (!Mod::get()->getSettingValue<bool>("death-report") || s.partial && PlayLayer::get() && PlayLayer::get()->m_startPosObject) return;
     if (s.results.empty()) { s.feedback = "Analyze the level to see why you die"; return; }
     int n = 0;
     for (auto const& r : s.results) {
         ++n;
-        if (r.valid() && r.down && !r.hit && r.time >= s.from && r.time + r.late < s.tick) {
+        if (r.valid() && r.down && !r.hit && !r.extra && r.time >= s.from && r.time + r.late < s.tick) {
             s.feedback = fmt::format("Missed click #{} (window closed {:.0f}f ago)",
                 n, s.tick - r.time - r.late);
             return;
         }
     }
-    if (s.feedback.ends_with("OUT")) s.feedback = "Died: " + s.feedback;
+    if (s.out && s.feedback.ends_with("OUT")) s.feedback = "Died: " + s.feedback;
     else s.feedback = "Your clicks were inside the window";
 }
 
 void record(GJBaseGameLayer* layer, bool down, int button, bool p1) {
     auto& s = state();
     if (s.mode != Mode::Record || s.dead || s.cur.inputs.size() >= 20000) return;
+    if (s.resetting || s.tick == 0) return;
+    if (button < 1 || button > 3 || (button != 1 && !layer->m_isPlatformer)) return;
+    bool& held = s.held[p1 ? 0 : 1][button];
+    if (held == down) return;
+    held = down;
     int tick = s.tick;
     double frac = s.fullStep > 0 ? s.accum / s.fullStep : 0;
     if (frac > 0.999) { ++tick; frac = 0; }
@@ -167,6 +179,7 @@ static void beginBusy(Mode mode) {
 void stopBusy(char const* msg) {
     auto& s = state();
     if (!busy()) return;
+    if (!s.targets.empty()) { s.results = s.old; s.targets.clear(); } // recalculo cancelado
     finishVideo();
     fastClear();
     s.search.reset();
@@ -236,7 +249,7 @@ static void makeSearch(size_t index) {
     for (size_t i = 0; i < in.size(); ++i) {
         if (i == index || in[i].p1 != me.p1 || in[i].button != me.button) continue;
         if (i < index) prev = in[i].time;
-        else { after = in[i].time; break; }
+        else if (!me.down || in[i].down) { after = in[i].time; break; } // un press llega hasta el proximo press
     }
     auto precision = Mod::get()->getSettingValue<std::string>("precision");
     auto mode = precision == "Fast" ? Precision::Fast
@@ -275,7 +288,7 @@ static void shiftMacro(std::vector<Input>& list, double frames) {
 // state after the offset search: reference pass (fast start) or straight to measuring
 static void afterAlign() {
     auto& s = state();
-    s.phase = Mod::get()->getSettingValue<bool>("fast-start") ? 5 : 0;
+    s.phase = needReference() ? 5 : 0;
 }
 
 static void launch() {
@@ -286,10 +299,25 @@ static void launch() {
         auto& t = s.queue[i].time;
         t = std::max(0.0, t + static_cast<double>(units) / s.div);
     };
-    if (s.phase == 0 && !fastChecking()) shift(s.index, s.search->offset);
+    // al mover un press: en cubo/bola/ufo/spider el release va con el; en ship/wave solo si lo pasaria
+    auto movePress = [&](size_t i, int units) {
+        size_t release = s.macro.inputs[i].down ? find(i, false) : s.queue.size();
+        shift(i, units);
+        if (release >= s.queue.size()) return;
+        double hold = s.macro.inputs[release].time - s.macro.inputs[i].time;
+        if (!s.macro.inputs[release].hold) {
+            shift(release, units);
+            size_t next = find(i, true); // el release nunca cruza el proximo press
+            if (next < s.queue.size())
+                s.queue[release].time = std::min(s.queue[release].time,
+                    std::max(s.queue[i].time, s.macro.inputs[next].time - 0.0625));
+        }
+        else if (s.queue[release].time <= s.queue[i].time) s.queue[release].time = s.queue[i].time + hold;
+    };
+    if (s.phase == 0 && !fastChecking()) movePress(s.index, s.search->offset);
     if (s.phase == 2) {
-        shift(s.index, s.cands[s.counts.size()]);
-        shift(s.follow, s.search->offset);
+        movePress(s.index, s.cands[s.counts.size()]);
+        movePress(s.follow, s.search->offset);
     }
     if (s.phase == 3) {
         auto const f = s.fixes[s.fix];
@@ -384,7 +412,7 @@ static void checkStep(bool died) {
     }
     s.phase = 0;
     if (!prepare()) s.phase = -1;
-    else if (Mod::get()->getSettingValue<bool>("fast-start")) { fastClear(); s.phase = 5; }
+    else if (needReference()) { fastClear(); s.phase = 5; }
 }
 
 static void finish(GJBaseGameLayer* layer);
@@ -455,7 +483,7 @@ void toggleAnalysis() {
     }
     if (!prepare()) return stopBusy("Nothing to measure");
     fastClear();
-    if (Mod::get()->getSettingValue<bool>("fast-start")) s.phase = 5;
+    if (needReference()) s.phase = 5;
     s.autoReplay = !inEditor() && Mod::get()->getSettingValue<bool>("auto-replay");
     if (s.macro.imported) {
         s.phase = 6;
@@ -673,7 +701,7 @@ void reanalyze() {
     s.broken = -1;
     s.repairs = 0;
     if (s.canRepair) s.phase = 4;
-    else if (Mod::get()->getSettingValue<bool>("fast-start")) s.phase = 5;
+    else if (needReference()) s.phase = 5;
     fastClear();
     launch();
 }
@@ -768,7 +796,13 @@ Run load(GJGameLevel* level) {
     run.end = static_cast<int>(root["end"].asInt().unwrapOr(0));
     run.completed = root["completed"].asBool().unwrapOr(false);
     run.imported = root["imported"].asBool().unwrapOr(false);
+    bool held[2][4] = {};
     for (auto const& o : root["inputs"]) {
+        int button = static_cast<int>(o["b"].asInt().unwrapOr(1));
+        bool down = o["d"].asBool().unwrapOr(false);
+        bool& now = held[o["p1"].asBool().unwrapOr(true) ? 0 : 1][std::clamp(button, 0, 3)];
+        if (now == down || (!run.imported && o["t"].asDouble().unwrapOr(0) < 1)) continue;
+        now = down;
         run.inputs.push_back({
             o["t"].asDouble().unwrapOr(0),
             static_cast<int>(o["b"].asInt().unwrapOr(1)),

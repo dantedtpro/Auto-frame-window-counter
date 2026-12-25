@@ -2,7 +2,7 @@
 #include <Geode/ui/ColorPickPopup.hpp>
 #include <Geode/ui/GeodeUI.hpp>
 #include <Geode/ui/Popup.hpp>
-#include <Geode/ui/ScrollLayer.hpp>
+#include <Geode/ui/TextInput.hpp>
 #include <Geode/utils/cocos.hpp>
 #include <algorithm>
 
@@ -15,7 +15,7 @@ struct Opt { char const* key; char type; char const* label; char const* help; ch
 Opt const OPTIONS[] = {
 #include "Options.inc"
 };
-constexpr size_t OPT_ROWS = 8, MACRO_ROWS = 7;
+constexpr size_t OPT_ROWS = 8, MACRO_ROWS = 5;
 constexpr float CX = 280.f; // center of the content panel
 
 int s_tab = 0; // remembered between openings
@@ -27,8 +27,9 @@ class MenuPopup : public Popup {
     CCMenu* m_tabs = nullptr;
     std::vector<FoundMacro> m_macros;
     bool m_scanned = false, m_scanning = false, m_byDifficulty = false;
-    int m_selected = -1;
-    size_t m_macroPage = 0, m_optPage = 0;
+    std::string m_query, m_inUse;
+    CCNode* m_rows = nullptr;
+    size_t m_macroPage = 0, m_optPage = 0, m_clickPage = 0;
 
     CCMenuItemSpriteExtra* button(CCMenu* menu, std::string const& text, CCPoint pos, float maxWidth,
                                   geode::Function<void()> action, char const* texture = "GJ_button_01.png") {
@@ -148,7 +149,6 @@ class MenuPopup : public Popup {
     void refreshMacros() {
         if (m_scanning) return;
         m_scanning = true;
-        m_selected = -1;
         m_macroPage = 0;
         scanMacros([self = Ref(this)](std::vector<FoundMacro> found) {
             self->m_macros = std::move(found);
@@ -158,30 +158,92 @@ class MenuPopup : public Popup {
         });
     }
 
+    static std::string ago(std::filesystem::file_time_type time) {
+        auto hours = std::chrono::duration_cast<std::chrono::hours>(std::filesystem::file_time_type::clock::now() - time).count();
+        auto days = hours / 24;
+        if (days <= 0) return "today";
+        if (days == 1) return "yesterday";
+        if (days < 60) return fmt::format("{} days ago", days);
+        return fmt::format("{} months ago", days / 30);
+    }
+
     void macros() {
         if (!m_scanned) refreshMacros();
-        label(m_scanning ? std::string("Searching your computer...")
-                         : fmt::format("{} macro files found. Pick one, then Analyze.", m_macros.size()),
-            {CX, 240.f}, 0.33f, {170, 200, 255});
-        size_t pages = std::max<size_t>(1, (m_macros.size() + MACRO_ROWS - 1) / MACRO_ROWS);
+        auto input = TextInput::create(400.f, "Search macros...");
+        input->setScale(0.75f);
+        input->setPosition({CX, 238.f});
+        input->setString(m_query);
+        input->setCallback([this](std::string const& text) {
+            m_query = text;
+            m_macroPage = 0;
+            // solo las filas: el buscador no se reconstruye mientras escribis
+            Loader::get()->queueInMainThread([self = Ref(this)] { if (s_tab == 1) self->drawRows(); });
+        });
+        m_page->addChild(input, 3);
+        m_rows = nullptr;
+        drawRows();
+    }
+
+    void drawRows() {
+        if (m_rows) m_rows->removeFromParent();
+        m_rows = CCNode::create();
+        m_page->addChild(m_rows);
+        auto menu = CCMenu::create();
+        menu->setPosition({0.f, 0.f});
+        m_rows->addChild(menu, 2);
+        auto text = [this](std::string const& value, CCPoint pos, float scale, ccColor3B color, float width,
+                           char const* font = "bigFont.fnt") {
+            auto l = CCLabelBMFont::create(value.c_str(), font);
+            l->limitLabelWidth(width, scale, 0.05f);
+            l->setAnchorPoint({0.f, 0.5f});
+            l->setPosition(pos);
+            l->setColor(color);
+            m_rows->addChild(l, 1);
+            return l;
+        };
+        auto lower = [](std::string v) {
+            for (auto& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            return v;
+        };
+        std::vector<size_t> shown;
+        for (size_t i = 0; i < m_macros.size(); ++i)
+            if (lower(m_macros[i].name + " " + m_macros[i].source).find(lower(m_query)) != std::string::npos) shown.push_back(i);
+        size_t pages = std::max<size_t>(1, (shown.size() + MACRO_ROWS - 1) / MACRO_ROWS);
         m_macroPage = std::min(m_macroPage, pages - 1);
-        for (size_t row = 0; row < MACRO_ROWS; ++row) {
-            size_t i = m_macroPage * MACRO_ROWS + row;
-            if (i >= m_macros.size()) break;
-            float y = 216.f - row * 24.f;
-            auto text = fmt::format("{}  ({})", m_macros[i].name, m_macros[i].folder);
-            button(m_menu, text, {CX, y}, 320.f, [this, i] { m_selected = static_cast<int>(i); later(); },
-                static_cast<int>(i) == m_selected ? "GJ_button_02.png" : "GJ_button_05.png");
+        for (size_t row = 0; row < MACRO_ROWS && m_macroPage * MACRO_ROWS + row < shown.size(); ++row) {
+            size_t i = shown[m_macroPage * MACRO_ROWS + row];
+            auto const& f = m_macros[i];
+            float y = 207.f - row * 34.f;
+            bool used = utf(f.path) == m_inUse;
+            auto back = CCLayerColor::create({0, 0, 0, static_cast<GLubyte>(used ? 130 : 70)}, 328.f, 32.f);
+            back->setPosition({116.f, y - 16.f});
+            m_rows->addChild(back);
+            auto name = utf(f.path.stem());
+            if (name.ends_with(".gdr") || name.ends_with(".mhr")) name.resize(name.size() - 4);
+            text(name, {122.f, y + 7.f}, 0.42f, {255, 255, 255}, 250.f);
+            auto badge = CCLayerColor::create({105, 95, 140, 255}, 32.f, 11.f);
+            badge->setPosition({122.f, y - 13.f});
+            m_rows->addChild(badge);
+            auto type = text(f.type, {138.f, y - 7.5f}, 0.25f, {255, 255, 255}, 28.f);
+            type->setAnchorPoint({0.5f, 0.5f});
+            text(fmt::format("{}  -  {}  -  {}", f.source, ago(f.time),
+                f.size < 1024 ? std::string("<1 KB") : fmt::format("{} KB", f.size / 1024)),
+                {160.f, y - 7.f}, 0.5f, {190, 190, 200}, 215.f, "chatFont.fnt");
+            button(menu, used ? "In use" : "Load", {415.f, y}, 48.f, [this, i] {
+                if (i < m_macros.size() && useMacro(m_macros[i].path)) m_inUse = utf(m_macros[i].path);
+                later();
+            }, used ? "GJ_button_04.png" : "GJ_button_01.png");
         }
-        button(m_menu, "<", {128.f, 30.f}, 26.f, [this] { if (m_macroPage) --m_macroPage; later(); });
-        label(fmt::format("{}/{}", m_macroPage + 1, pages), {157.f, 30.f}, 0.3f, {255, 255, 255}, 30.f);
-        button(m_menu, ">", {186.f, 30.f}, 26.f, [this] { ++m_macroPage; later(); });
-        button(m_menu, "Refresh", {232.f, 30.f}, 56.f, [this] { refreshMacros(); later(); }, "GJ_button_04.png");
-        button(m_menu, "My attempts", {310.f, 30.f}, 86.f, [this] { forgetImport(); later(); }, "GJ_button_04.png");
-        button(m_menu, "Analyze", {402.f, 30.f}, 80.f, [this] {
-            if (m_selected < 0 || m_selected >= static_cast<int>(m_macros.size()))
-                return Notification::create("Pick a macro first", NotificationIcon::Info)->show();
-            if (useMacro(m_macros[m_selected].path)) run(toggleAnalysis);
+        text(m_scanning ? std::string("Searching...") : fmt::format("{} macros", shown.size()),
+            {118.f, 27.f}, 0.55f, {190, 190, 200}, 55.f, "chatFont.fnt");
+        button(menu, "<", {188.f, 27.f}, 22.f, [this] { if (m_macroPage) --m_macroPage; later(); });
+        text(fmt::format("{}/{}", m_macroPage + 1, pages), {204.f, 27.f}, 0.32f, {255, 255, 255}, 30.f);
+        button(menu, ">", {248.f, 27.f}, 22.f, [this] { ++m_macroPage; later(); });
+        button(menu, "Refresh", {292.f, 27.f}, 48.f, [this] { refreshMacros(); later(); }, "GJ_button_04.png");
+        button(menu, "Mine", {344.f, 27.f}, 40.f, [this] { forgetImport(); m_inUse.clear(); later(); }, "GJ_button_04.png");
+        button(menu, "Analyze", {408.f, 27.f}, 70.f, [this] {
+            if (m_inUse.empty()) return Notification::create("Load a macro first", NotificationIcon::Info)->show();
+            run(toggleAnalysis);
         });
     }
 
@@ -191,31 +253,33 @@ class MenuPopup : public Popup {
         if (list.empty()) { label("Analyze the level first", {CX, 135.f}, 0.45f); return; }
         if (m_byDifficulty) std::stable_sort(list.begin(), list.end(),
             [](Result const& a, Result const& b) { return a.window < b.window; });
-        button(m_menu, m_byDifficulty ? "Sorted by difficulty" : "Sorted by position", {CX, 236.f}, 160.f,
-            [this] { m_byDifficulty = !m_byDifficulty; later(); }, "GJ_button_04.png");
-        auto scroll = ScrollLayer::create(CCSize{330.f, 200.f});
-        scroll->setPosition({115.f, 16.f});
-        m_page->addChild(scroll);
-        size_t shown = std::min<size_t>(list.size(), 200);
-        float height = std::max(200.f, shown * 18.f);
-        scroll->m_contentLayer->setContentSize({330.f, height});
-        for (size_t i = 0; i < shown; ++i) {
+        constexpr size_t ROWS = 8;
+        size_t pages = (list.size() + ROWS - 1) / ROWS;
+        m_clickPage = std::min(m_clickPage, pages - 1);
+        label("Window = how many frames you have to hit that click", {CX, 242.f}, 0.3f, {170, 200, 255});
+        float const x[] = {140.f, 190.f, 245.f, 300.f, 345.f, 405.f};
+        char const* head[] = {"At", "Input", "Window", "Early", "Late", "Note"};
+        for (int c = 0; c < 6; ++c) label(head[c], {x[c], 222.f}, 0.32f, {255, 210, 90}, 50.f);
+        for (size_t row = 0; row < ROWS; ++row) {
+            size_t i = m_clickPage * ROWS + row;
+            if (i >= list.size()) break;
             auto const& r = list[i];
-            auto text = fmt::format("{:.1f}%  {}{}  {}{:.3g}{}f  (-{:.3g} / +{:.3g})",
-                state().end > 0 ? r.time * 100.0 / state().end : 0.0, r.down ? "press" : "release",
-                r.p1 ? "" : " P2", r.stale ? "~" : "", r.window, r.tag, r.early, r.late);
-            if (r.extra) text += "  [NOT NEEDED]";
-            if (r.shift != 0) text += fmt::format("  moved {:+.3g}f", r.shift);
-            if (r.gain > 0) text += fmt::format("  route {:+.3g}f", r.move);
-            if (r.chainLo >= 0) text += fmt::format("  next {:.3g}-{:.3g}f", r.chainLo, r.chainHi);
-            auto l = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
-            l->limitLabelWidth(318.f, 0.35f, 0.05f);
-            l->setColor(tierColor(tierOf(r.window)));
-            l->setAnchorPoint({0.f, 0.5f});
-            l->setPosition({6.f, height - 9.f - i * 18.f});
-            scroll->m_contentLayer->addChild(l);
+            float y = 202.f - row * 19.f;
+            auto color = tierColor(tierOf(r.window));
+            std::string note = r.extra ? "not needed" : r.stale ? "outdated" : r.shift != 0
+                ? fmt::format("moved {:+.3g}f", r.shift) : r.chainLo >= 0
+                ? fmt::format("next {:.3g}-{:.3g}f", r.chainLo, r.chainHi) : "";
+            std::string cells[] = {fmt::format("{:.1f}%", state().end > 0 ? r.time * 100.0 / state().end : 0.0),
+                std::string(r.down ? "press" : "release") + (r.p1 ? "" : " P2"),
+                fmt::format("{:.3g}{}f", r.window, r.tag), fmt::format("{:.3g}", r.early),
+                fmt::format("{:.3g}", r.late), note};
+            for (int c = 0; c < 6; ++c) label(cells[c], {x[c], y}, 0.3f, color, c == 5 ? 70.f : 48.f);
         }
-        scroll->scrollToTop();
+        button(m_menu, "<", {130.f, 30.f}, 26.f, [this] { if (m_clickPage) --m_clickPage; later(); });
+        label(fmt::format("{}/{}", m_clickPage + 1, pages), {170.f, 30.f}, 0.32f, {255, 255, 255}, 40.f);
+        button(m_menu, ">", {210.f, 30.f}, 26.f, [this] { ++m_clickPage; later(); });
+        button(m_menu, m_byDifficulty ? "Sort: hardest" : "Sort: order", {370.f, 30.f}, 120.f,
+            [this] { m_byDifficulty = !m_byDifficulty; m_clickPage = 0; later(); }, "GJ_button_04.png");
     }
 
     void heatmap() {
@@ -278,9 +342,10 @@ class MenuPopup : public Popup {
     void changed() { saveBands(); state().markersDirty = true; later(); }
 
     void bandsPage() {
-        label("Color", {135.f, 240.f}, 0.3f);
-        label("From", {200.f, 240.f}, 0.3f);
-        label("To", {300.f, 240.f}, 0.3f);
+        label("Color", {130.f, 240.f}, 0.3f);
+        label("Name", {185.f, 240.f}, 0.3f);
+        label("From", {260.f, 240.f}, 0.3f);
+        label("To", {340.f, 240.f}, 0.3f);
         label("Show", {385.f, 240.f}, 0.3f);
         for (int i = 0; i < std::min(tiers(), 12); ++i) {
             float y = 224.f - i * 16.f;
@@ -293,19 +358,31 @@ class MenuPopup : public Popup {
                 });
                 popup->show();
             });
-            pick->setPosition({135.f, y});
+            pick->setPosition({130.f, y});
             m_menu->addChild(pick);
+            auto name = TextInput::create(110.f, tierShort(i).c_str());
+            name->setScale(0.5f);
+            name->setPosition({185.f, y});
+            name->setMaxCharCount(10);
+            name->setFilter("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ <>=+-.");
+            name->setString(bands()[i].name);
+            name->setCallback([i](std::string const& text) { // sin reconstruir mientras escribis
+                if (i >= tiers()) return;
+                bands()[i].name = text;
+                saveBands();
+            });
+            m_page->addChild(name, 3);
             for (int side = 0; side < 2; ++side) {
-                float x = side ? 300.f : 200.f;
+                float x = side ? 340.f : 260.f;
                 auto value = side ? bands()[i].hi : bands()[i].lo;
                 auto move = [this, i, side](double d) {
                     auto& v = side ? bands()[i].hi : bands()[i].lo;
                     v = std::clamp((v >= 999 ? 13.0 : v) + d, 0.0, 999.0);
                     changed();
                 };
-                button(m_menu, "-", {x - 34.f, y}, 14.f, [move] { move(-0.5); });
-                label(value >= 999 ? std::string("max") : fmt::format("{:g}", value), {x, y}, 0.32f, tierColor(i), 40.f);
-                button(m_menu, "+", {x + 34.f, y}, 14.f, [move] { move(0.5); });
+                button(m_menu, "-", {x - 26.f, y}, 13.f, [move] { move(-0.5); });
+                label(value >= 999 ? std::string("max") : fmt::format("{:g}", value), {x, y}, 0.32f, tierColor(i), 30.f);
+                button(m_menu, "+", {x + 26.f, y}, 13.f, [move] { move(0.5); });
             }
             button(m_menu, bands()[i].on ? "On" : "Off", {385.f, y}, 30.f, [this, i] { bands()[i].on = !bands()[i].on; changed(); },
                 bands()[i].on ? "GJ_button_01.png" : "GJ_button_06.png");
@@ -315,7 +392,7 @@ class MenuPopup : public Popup {
             }, "GJ_button_06.png");
         }
         button(m_menu, "Add band", {220.f, 24.f}, 80.f, [this] {
-            if (tiers() < 12) bands().push_back({12, 14, {255, 255, 255}, true});
+            if (tiers() < 12) bands().push_back({12, 14, {255, 255, 255}, true, ""});
             changed();
         });
         button(m_menu, "Reset", {340.f, 24.f}, 70.f, [this] { resetBands(); changed(); }, "GJ_button_04.png");

@@ -5,7 +5,7 @@
   },
   "id": "dantedtpro.auto-frame-window",
   "name": "Auto Frame Window Counter",
-  "version": "v1.1.0",
+  "version": "v1.4.1",
   "developer": "dantedtpro",
   "description": "Measures frame windows by replaying your run or a macro. For practice and analysis only.",
   "settings": {
@@ -71,11 +71,11 @@
       "type": "bool",
       "default": true
     },
-    "fast-start": {
+    "checkpoint-start": {
       "name": "Fast start",
-      "description": "Play mode only. Starts each attempt from a checkpoint just before the click and checks that it matches a full run. Turn off on trigger-heavy levels if results look wrong.",
+      "description": "May be less exact. Play mode only. Starts each attempt from a checkpoint just before the click and checks that it matches a full run. Turn off on trigger-heavy levels if results look wrong.",
       "type": "bool",
-      "default": true
+      "default": false
     },
     "hide-level": {
       "name": "Hide level while analyzing",
@@ -105,11 +105,11 @@
       "min": 0,
       "max": 12
     },
-    "early-exit": {
+    "skip-repeat": {
       "name": "Skip repeated gameplay",
       "description": "Ends an attempt as soon as the player is exactly back on the original path, since the rest will play out the same. Much faster.",
       "type": "bool",
-      "default": true
+      "default": false
     },
     "find-extra": {
       "name": "Find unneeded clicks",
@@ -145,6 +145,44 @@
       "type": "bool",
       "default": true
     },
+    "band-order": {
+      "name": "Counter order",
+      "description": "Which window size is listed first in the counter.",
+      "type": "string",
+      "default": "Big first",
+      "one-of": [
+        "Big first",
+        "Small first"
+      ]
+    },
+    "band-colon": {
+      "name": "Counter colon",
+      "description": "Shows a colon after each band name.",
+      "type": "bool",
+      "default": true
+    },
+    "band-gap": {
+      "name": "Counter column gap",
+      "description": "Space between the band names and their numbers.",
+      "type": "float",
+      "default": 14,
+      "min": 0,
+      "max": 80
+    },
+    "band-spacing": {
+      "name": "Counter line spacing",
+      "description": "Space between counter lines.",
+      "type": "float",
+      "default": 1.0,
+      "min": 0.7,
+      "max": 1.8
+    },
+    "band-highlight": {
+      "name": "Highlight last band",
+      "description": "The number of the band you just hit turns white and pulses.",
+      "type": "bool",
+      "default": true
+    },
     "show-ms": {
       "name": "Last click ms and Hz",
       "description": "Shows the last window in milliseconds and the frame rate at which it would be one frame.",
@@ -175,11 +213,11 @@
         "Running"
       ]
     },
-    "show-percent": {
-      "name": "Percent on top",
-      "description": "Shows the level percentage at the top with two decimals.",
+    "hud-in-gameplay": {
+      "name": "Show HUD while playing",
+      "description": "Also shows counters and rings during your normal attempts. Off: only during replays, videos and editor playtests.",
       "type": "bool",
-      "default": true
+      "default": false
     },
     "show-notes": {
       "name": "Notes",
@@ -244,12 +282,6 @@
       "default": 120,
       "min": 30,
       "max": 480
-    },
-    "heatbar": {
-      "name": "Heat strip",
-      "description": "A small difficulty strip at the top of the screen.",
-      "type": "bool",
-      "default": false
     },
     "feedback": {
       "name": "Your timing",

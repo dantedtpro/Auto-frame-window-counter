@@ -32,6 +32,33 @@ bool looksLikeMacro(fs::path const& p) {
         folder.find("replay") != std::string::npos || folder.ends_with("importar");
 }
 
+// de donde viene: mod de Geode, carpeta conocida o nombre de carpeta
+std::string sourceOf(fs::path const& p) {
+    bool mods = false;
+    for (auto const& part : p.parent_path()) {
+        auto name = utf(part);
+        if (mods) { // "eclipse.eclipse-menu" -> "Eclipse-menu"
+            auto out = name.substr(name.find('.') == std::string::npos ? 0 : name.find('.') + 1);
+            if (!out.empty()) out[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(out[0])));
+            return out;
+        }
+        if (name == "mods") mods = true;
+        if (name == "importar") return "Imported";
+        if (name == "Downloads" || name == "Desktop" || name == "Documents") return name;
+    }
+    return utf(p.parent_path().filename());
+}
+
+std::string typeOf(fs::path const& p) {
+    auto name = lower(utf(p.filename()));
+    if (name.ends_with(".gdr.json")) return "GDR";
+    if (name.ends_with(".mhr.json")) return "MHR";
+    auto ext = utf(p.extension());
+    if (ext.size() > 1) ext.erase(0, 1);
+    for (auto& c : ext) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return ext;
+}
+
 void scan(fs::path const& root, int depth, std::vector<FoundMacro>& out, std::chrono::steady_clock::time_point stop) {
     std::error_code ec;
     fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
@@ -40,7 +67,9 @@ void scan(fs::path const& root, int depth, std::vector<FoundMacro>& out, std::ch
         std::error_code e;
         if (it->is_regular_file(e) && looksLikeMacro(it->path())) {
             auto time = it->last_write_time(e);
-            out.push_back({it->path(), utf(it->path().filename()), utf(it->path().parent_path().filename()), time});
+            auto size = it->file_size(e);
+            out.push_back({it->path(), utf(it->path().filename()), utf(it->path().parent_path().filename()), time,
+                size, sourceOf(it->path()), typeOf(it->path())});
         }
         it.increment(ec);
     }

@@ -19,6 +19,11 @@ template <class T> static T setting(char const* key) { return Mod::get()->getSet
 
 static bool passed(Result const& r) { return r.time <= state().tick; }
 
+static bool watching() {
+    if (inEditor()) return LevelEditorLayer::get()->m_playbackMode == PlaybackMode::Playing;
+    return state().mode == Mode::Play || recording() || setting<bool>("hud-in-gameplay");
+}
+
 // precision acumulada hasta el ultimo click pasado, en % de la del nivel (se recalcula solo si cambia)
 static std::pair<double, double> prefixPrecision() {
     static size_t lastCount = 0;
@@ -45,8 +50,8 @@ static void drawMarkers(GJBaseGameLayer* layer) {
     double max = setting<double>("ring-max");
     int count = 0;
     for (auto const& r : state().results) {
-        if (!r.valid() || r.window > max || ++count > 1500) continue;
-        auto c = tierColor(tierOf(r.window));
+        if ((r.valid() && r.window > max) || ++count > 1500) continue;
+        auto c = r.valid() ? tierColor(tierOf(r.window)) : ccColor3B{160, 160, 160};
         auto one = CCNode::create();
         one->setTag(static_cast<int>(r.time)); // para mostrarlo recien al pasar
         if (auto ring = CCSprite::create("ring.png"_spr)) {
@@ -55,7 +60,7 @@ static void drawMarkers(GJBaseGameLayer* layer) {
             ring->setPosition({r.x, r.y});
             one->addChild(ring);
         }
-        auto label = CCLabelBMFont::create(fmt::format("{}{:.3g}{}", r.stale ? "~" : "", r.window, r.tag).c_str(), "bigFont.fnt");
+        auto label = CCLabelBMFont::create(!r.valid() ? "?" : fmt::format("{}{:.3g}{}", r.stale ? "~" : "", r.window, r.tag).c_str(), "bigFont.fnt");
         label->setScale(0.42f);
         label->setColor(c);
         label->setAnchorPoint({1.f, 0.5f});
@@ -153,6 +158,7 @@ void refreshVisuals(GJBaseGameLayer* layer) {
         if (auto card = parent->getChildByID("intro"_spr)) card->removeFromParent();
     if (s.markersDirty && !busy()) { s.markersDirty = false; drawMarkers(layer); }
     if (auto markers = layer->m_objectLayer->getChildByID("markers"_spr)) {
+        markers->setVisible(inEditor() || watching()); // en el editor se ven siempre
         bool after = setting<bool>("rings-after-pass") && (s.mode == Mode::Play || PlayLayer::get());
         for (auto node : CCArrayExt<CCNode*>(markers->getChildren()))
             node->setVisible(!after || node->getTag() <= s.tick);
@@ -168,7 +174,10 @@ void refreshVisuals(GJBaseGameLayer* layer) {
             label->setID(id);
             hud->addChild(label);
         };
-        for (int i = 0; i < 12; ++i) add(fmt::format("tier-{}", i));
+        for (int i = 0; i < 12; ++i) {
+            add(fmt::format("tier-{}", i));
+            add(fmt::format("num-{}", i));
+        }
         for (auto id : {"ms", "hz", "share", "lstar", "percent", "info"}) add(id);
         parent->addChild(hud, 1000);
     }
@@ -191,8 +200,7 @@ void refreshVisuals(GJBaseGameLayer* layer) {
     };
 
     // en el editor el contador solo se ve mientras probas
-    bool has = !s.results.empty() && s.mode != Mode::Analyze &&
-        (!inEditor() || LevelEditorLayer::get()->m_playbackMode == PlaybackMode::Playing);
+    bool has = !s.results.empty() && s.mode != Mode::Analyze && watching();
     float y = win.height - 3;
     int count[12] = {};
     Result const* last = nullptr;
@@ -213,11 +221,29 @@ void refreshVisuals(GJBaseGameLayer* layer) {
             videoSound(file);
         }
     }
-    for (int i = 11; i >= 0; --i) {
-        bool on = has && setting<bool>("tiers") && i < tiers() && bands()[i].on;
-        put(fmt::format("tier-{}", i), on ? fmt::format("{}: {}", tierShort(i), count[i]) : "",
-            {4.f, y}, {0.f, 1.f}, tierColor(i), 1.f);
-        if (on) y -= line;
+    // contador en dos columnas: nombre y cantidad
+    bool counters = has && setting<bool>("tiers");
+    bool colon = setting<bool>("band-colon");
+    float column = 0;
+    for (int i = 0; i < std::min(tiers(), 12) && counters; ++i) {
+        if (!bands()[i].on) continue;
+        auto name = static_cast<CCLabelBMFont*>(hud->getChildByID(fmt::format("tier-{}", i)));
+        setText(name, tierShort(i) + (colon ? ":" : ""));
+        column = std::max(column, name->getContentWidth() * scale);
+    }
+    column += 4.f + static_cast<float>(setting<double>("band-gap")) * scale;
+    float step = line * static_cast<float>(setting<double>("band-spacing"));
+    bool bigFirst = setting<std::string>("band-order") == "Big first";
+    // el numero del ultimo click late un momento
+    int hot = last && setting<bool>("band-highlight") && s.tick - last->time < 120 ? tierOf(last->window) : -1;
+    float pulse = hot >= 0 ? 1.f + 0.3f * std::max(0.f, 1.f - static_cast<float>(s.tick - last->time) / 120.f) : 1.f;
+    for (int k = 0; k < 12; ++k) {
+        int i = bigFirst ? 11 - k : k;
+        bool on = counters && i < tiers() && bands()[i].on;
+        put(fmt::format("tier-{}", i), on ? tierShort(i) + (colon ? ":" : "") : "", {4.f, y}, {0.f, 1.f}, tierColor(i), 1.f);
+        put(fmt::format("num-{}", i), on ? std::to_string(count[i]) : "",
+            {column, y - line / 2}, {0.f, 0.5f}, i == hot ? ccColor3B{255, 255, 255} : tierColor(i), i == hot ? pulse : 1.f);
+        if (on) y -= step;
     }
     // ms y Hz del ultimo click: aparece, dura y se reemplaza
     bool show = has && setting<bool>("show-ms") && last &&
@@ -234,11 +260,7 @@ void refreshVisuals(GJBaseGameLayer* layer) {
     put("share", precisionOn ? fmt::format("{:.2f}%", prefix.first) : "",
         {4.f, 3.f + line}, {0.f, 0.f}, {255, 255, 255}, 1.f);
 
-    auto pl = PlayLayer::get();
-    bool percent = pl && has && setting<bool>("show-percent");
-    put("percent", percent ? fmt::format("{:.2f}%", pl->getCurrentPercent()) : "",
-        {win.width / 2, win.height - 3}, {0.5f, 1.f}, {255, 255, 255}, 0.9f);
-    if (pl && pl->m_percentageLabel && percent) pl->m_percentageLabel->setVisible(false);
+    put("percent", "", {0.f, 0.f}, {0.f, 0.f}, {255, 255, 255}, 1.f); // queda el porcentaje normal de GD
 
     drawNote(hud, scale);
 
