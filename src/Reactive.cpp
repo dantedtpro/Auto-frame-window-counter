@@ -33,6 +33,10 @@ static void markStale(Change const& c) {
         if (s.results[i].x <= c.x + 30.f) pick = i;
     s.results[pick].stale = true;
     int n = 1;
+    if (pick + 1 < s.results.size() && s.results[pick + 1].x <= c.x + 90.f) { // el click que viene justo despues
+        s.results[pick + 1].stale = true;
+        ++n;
+    }
     if (!n) return;
     s.changedId = c.id;
     s.markersDirty = true;
@@ -46,12 +50,13 @@ void watchLevel() {
     auto& s = state();
     if (!editor || busy()) return;
     refreshVisuals(editor); // los numeros se ven sin estar probando
+    if (!s.showInEditor) return;
     if (editor->m_playbackMode != PlaybackMode::Not) return;
     if (s.fresh) {
         s.fresh = false;
         s.objects = snapshot(editor);
         s.seen = levelHash(s.objects);
-        if (Mod::get()->getSettingValue<bool>("auto-editor")) return toggleAnalysis();
+        if (Mod::get()->getSettingValue<bool>("editor-auto")) return toggleAnalysis();
     }
     auto now = snapshot(editor);
     if (s.objects.empty()) {

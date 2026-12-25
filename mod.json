@@ -5,7 +5,7 @@
   },
   "id": "dantedtpro.auto-frame-window",
   "name": "Auto Frame Window Counter",
-  "version": "v1.4.1",
+  "version": "v1.6.0",
   "developer": "dantedtpro",
   "description": "Measures frame windows by replaying your run or a macro. For practice and analysis only.",
   "settings": {
@@ -59,11 +59,11 @@
       "type": "bool",
       "default": true
     },
-    "releases": {
+    "measure-releases": {
       "name": "Measure releases",
-      "description": "Also measures the window for letting go of the button.",
+      "description": "Also measures and shows the window for letting go of the button. Useful for ship and wave.",
       "type": "bool",
-      "default": true
+      "default": false
     },
     "skip-tap-releases": {
       "name": "Skip tap releases",
@@ -371,11 +371,11 @@
       "type": "title",
       "name": "Editor"
     },
-    "auto-editor": {
+    "editor-auto": {
       "name": "Analyze after playtest",
       "description": "Analyzes by itself when you stop an editor playtest.",
       "type": "bool",
-      "default": true
+      "default": false
     },
     "reactive": {
       "name": "When you edit",
@@ -388,11 +388,11 @@
         "Repair"
       ]
     },
-    "repair-range": {
+    "repair-frames": {
       "name": "Repair range (frames)",
       "description": "How far Repair may move a click to survive.",
       "type": "int",
-      "default": 8,
+      "default": 20,
       "min": 1,
       "max": 30
     },

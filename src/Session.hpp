@@ -53,7 +53,7 @@ struct FoundMacro {
     std::string name, folder;
     std::filesystem::file_time_type time;
     std::uintmax_t size = 0;
-    std::string source, type;
+    std::string source, type, date;
 };
 
 enum class Mode { Record, Play, Analyze };
@@ -99,6 +99,12 @@ struct State {
     std::vector<double> targets; // solo estos clicks (al editar)
     bool held[2][4] = {};        // botones apretados en el intento
     bool out = false;            // el ultimo click quedo fuera de su ventana
+    bool showInEditor = false;   // ventanas visibles en el editor (se apaga al salir)
+    size_t other = SIZE_MAX;     // segundo click a probar al reparar
+    bool temporary = false, wantTemporary = false; // analisis rapido: no se guarda ni queda en el nivel
+    std::vector<Result> backup;  // analisis anterior, por si se cancela
+    bool restore = false;
+    std::chrono::steady_clock::time_point feedbackAt;
     bool converged = false;      // la prueba volvio al recorrido original
     double settle = 0;
     StartPosObject* startPos = nullptr;
@@ -138,6 +144,8 @@ void loadResults(GJGameLevel* level);
 void updatePrecision();
 void reanalyze();
 void watchLevel();
+void toggleEditorWindows();
+void quickAnalysis();
 void restoreMacro();
 std::vector<Obj> snapshot(GJBaseGameLayer* layer);
 uint64_t levelHash(std::vector<Obj> const& list);

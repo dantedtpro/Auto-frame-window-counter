@@ -21,7 +21,8 @@ static bool passed(Result const& r) { return r.time <= state().tick; }
 
 static bool watching() {
     if (inEditor()) return LevelEditorLayer::get()->m_playbackMode == PlaybackMode::Playing;
-    return state().mode == Mode::Play || recording() || setting<bool>("hud-in-gameplay");
+    return state().mode == Mode::Play || recording() ||
+        (setting<bool>("hud-in-gameplay") && !state().temporary);
 }
 
 // precision acumulada hasta el ultimo click pasado, en % de la del nivel (se recalcula solo si cambia)
@@ -49,7 +50,9 @@ static void drawMarkers(GJBaseGameLayer* layer) {
     root->setID("markers"_spr);
     double max = setting<double>("ring-max");
     int count = 0;
+    bool releases = setting<bool>("measure-releases");
     for (auto const& r : state().results) {
+        if (!r.down && !releases) continue;
         if ((r.valid() && r.window > max) || ++count > 1500) continue;
         auto c = r.valid() ? tierColor(tierOf(r.window)) : ccColor3B{160, 160, 160};
         auto one = CCNode::create();
@@ -158,7 +161,7 @@ void refreshVisuals(GJBaseGameLayer* layer) {
         if (auto card = parent->getChildByID("intro"_spr)) card->removeFromParent();
     if (s.markersDirty && !busy()) { s.markersDirty = false; drawMarkers(layer); }
     if (auto markers = layer->m_objectLayer->getChildByID("markers"_spr)) {
-        markers->setVisible(inEditor() || watching()); // en el editor se ven siempre
+        markers->setVisible(inEditor() ? s.showInEditor : watching());
         bool after = setting<bool>("rings-after-pass") && (s.mode == Mode::Play || PlayLayer::get());
         for (auto node : CCArrayExt<CCNode*>(markers->getChildren()))
             node->setVisible(!after || node->getTag() <= s.tick);

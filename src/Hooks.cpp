@@ -243,6 +243,17 @@ class $modify(EditorPauseLayer) {
     void customSetup() {
         EditorPauseLayer::customSetup();
         addLogoButton(this, [this] { this->onResume(nullptr); });
+        auto text = [] { return afw::state().showInEditor ? "Windows: On" : "Windows: Off"; };
+        auto sprite = ButtonSprite::create(text(), "bigFont.fnt", "GJ_button_01.png", 0.8f);
+        sprite->setScale(0.45f);
+        auto toggle = CCMenuItemExt::createSpriteExtra(sprite, [sprite, text](auto) {
+            afw::toggleEditorWindows();
+            sprite->setString(text());
+        });
+        auto menu = CCMenu::create();
+        menu->addChild(toggle);
+        menu->setPosition({90.f, 26.f});
+        this->addChild(menu, 20);
     }
 };
 

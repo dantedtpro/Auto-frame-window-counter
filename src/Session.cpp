@@ -39,13 +39,15 @@ void closeAttempt(bool completed) {
     if (s.mode != Mode::Record || s.partial || s.last.imported || s.cur.inputs.empty()) return;
     s.cur.end = s.tick;
     s.cur.completed = completed;
-    if (inEditor() || s.last.inputs.empty() || s.cur.end >= s.last.end) s.last = s.cur;
+    if (inEditor() && !s.last.inputs.empty()) { s.cur = {}; return; }
+    if (s.last.inputs.empty() || (!inEditor() && s.cur.end >= s.last.end)) s.last = s.cur;
     s.cur = {};
     if (inEditor()) s.fresh = true;
 }
 
 static void judge(Input const& in) {
     auto& s = state();
+    if (s.temporary) return;
     Result* best = nullptr;
     for (auto& r : s.results) {
         if (!r.valid() || r.button != in.button || r.p1 != in.p1 || r.down != in.down) continue;
@@ -57,6 +59,7 @@ static void judge(Input const& in) {
     best->hit = true;
     bool ok = d >= -best->early - 1e-3 && d <= best->late + 1e-3;
     s.out = !ok;
+    s.feedbackAt = std::chrono::steady_clock::now();
     if (!Mod::get()->getSettingValue<bool>("feedback")) return;
     double out = d > best->late ? d - best->late : -best->early - d;
     s.feedback = ok ? fmt::format("{:+.2f}f OK", d)
@@ -67,7 +70,8 @@ static void judge(Input const& in) {
 void deathReport() {
     auto& s = state();
     if (!Mod::get()->getSettingValue<bool>("death-report") || s.partial && PlayLayer::get() && PlayLayer::get()->m_startPosObject) return;
-    if (s.results.empty()) { s.feedback = "Analyze the level to see why you die"; return; }
+    if (s.results.empty() || s.temporary) return;
+    s.feedbackAt = std::chrono::steady_clock::now();
     int n = 0;
     for (auto const& r : s.results) {
         ++n;
@@ -161,6 +165,8 @@ static void beginBusy(Mode mode) {
     auto& s = state();
     s.mode = mode;
     if (inEditor()) {
+        s.startPos = LevelEditorLayer::get()->m_startPosObject;
+        LevelEditorLayer::get()->m_startPosObject = nullptr;
         auto objects = LevelEditorLayer::get()->m_objectLayer;
         s.camera = objects->getPosition();
         s.zoom = objects->getScale();
@@ -180,6 +186,7 @@ void stopBusy(char const* msg) {
     auto& s = state();
     if (!busy()) return;
     if (!s.targets.empty()) { s.results = s.old; s.targets.clear(); } // recalculo cancelado
+    if (s.restore) { s.results = s.backup; s.restore = false; s.temporary = false; }
     finishVideo();
     fastClear();
     s.search.reset();
@@ -196,6 +203,7 @@ void stopBusy(char const* msg) {
         stopPlaytest();
         s.resetting = false;
         if (auto editor = LevelEditorLayer::get()) {
+            editor->m_startPosObject = s.startPos;
             editor->m_objectLayer->setPosition(s.camera);
             editor->m_objectLayer->setScale(s.zoom);
         }
@@ -226,7 +234,7 @@ static size_t find(size_t from, bool down) {
 static bool prepare() {
     auto& s = state();
     auto const& in = s.macro.inputs;
-    bool releases = Mod::get()->getSettingValue<bool>("releases");
+    bool releases = Mod::get()->getSettingValue<bool>("measure-releases");
     bool skipTap = Mod::get()->getSettingValue<bool>("skip-tap-releases");
     auto skip = [&](Input const& i) {
         if (!i.down && (!releases || (skipTap && !i.hold))) return true;
@@ -355,7 +363,7 @@ static void launch() {
 static void startRepair() {
     auto& s = state();
     s.fixes.clear();
-    int range = static_cast<int>(Mod::get()->getSettingValue<int64_t>("repair-range"));
+    int range = static_cast<int>(Mod::get()->getSettingValue<int64_t>("repair-frames"));
     for (int k = 1; k <= range; ++k)
         for (double o : {double(k), double(-k)}) {
             s.fixes.push_back({o, o, 0});   // mover el click entero
@@ -376,6 +384,12 @@ static void repairStep(bool survived) {
     size_t release = find(s.culprit, false);
     if (!survived) {
         if (++s.fix < s.fixes.size()) return;
+        if (s.other != SIZE_MAX) { // probar con el otro click
+            s.culprit = s.other;
+            s.other = SIZE_MAX;
+            s.fix = 0;
+            return;
+        }
         s.broken = in[s.culprit].time; // sin solucion
     } else if (f.kind == 1) {
         if (release < in.size()) in.erase(in.begin() + release);
@@ -403,6 +417,14 @@ static void checkStep(bool died) {
         size_t found = in.size();
         for (size_t i = 0; i < in.size() && in[i].time <= s.deathTick; ++i)
             if (in[i].down) found = i;
+        size_t next = in.size();
+        for (size_t i = 0; i < in.size() && next == in.size(); ++i)
+            if (in[i].down && in[i].time > s.deathTick) next = i;
+        s.other = SIZE_MAX;
+        if (next < in.size() && in[next].time - s.deathTick < 40) { // llegaba tarde
+            if (found < in.size()) s.other = found;
+            found = next;
+        } else if (next < in.size() && in[next].time - s.deathTick < 120) s.other = next;
         if (found < in.size()) {
             s.culprit = found;
             s.goal = s.deathTick + static_cast<int>(Mod::get()->getSettingValue<int64_t>("survive-frames"));
@@ -441,7 +463,7 @@ static bool startRoute() {
 static Run const& bestRun(GJBaseGameLayer* layer) {
     auto& s = state();
     if (!s.partial && !s.last.imported && !s.cur.inputs.empty()) { s.cur.end = s.tick;
-        if (inEditor() || s.last.inputs.empty() || s.cur.end >= s.last.end) s.last = s.cur;
+        if (s.last.inputs.empty() || (!inEditor() && s.cur.end >= s.last.end)) s.last = s.cur;
     }
     if (s.last.inputs.empty()) s.last = load(layer->m_level);
     return s.last;
@@ -456,6 +478,23 @@ static bool canStart(GJBaseGameLayer* layer) {
     return true;
 }
 
+// muestra u oculta en el editor las ventanas medidas en el nivel
+void toggleEditorWindows() {
+    auto& s = state();
+    if (!inEditor() || busy()) return;
+    s.showInEditor = !s.showInEditor;
+    s.objects.clear(); // la foto del nivel se toma al activar
+    s.markersDirty = true;
+    if (s.showInEditor && s.results.empty()) notify("Analyze this level in play mode first");
+}
+
+// analiza y muestra el replay sin guardar nada del analisis
+void quickAnalysis() {
+    if (inEditor()) return notify("Quick check works in play mode");
+    state().wantTemporary = !busy();
+    toggleAnalysis();
+}
+
 void toggleAnalysis() {
     auto& s = state();
     if (busy()) return stopBusy("Cancelled");
@@ -464,6 +503,11 @@ void toggleAnalysis() {
     save(layer->m_level, s.macro);
     auto sub = Mod::get()->getSettingValue<std::string>("subframe");
     s.div = sub == "1/2" ? 2 : sub == "1/4" ? 4 : sub == "1/8" ? 8 : sub == "1/16" ? 16 : 1;
+    // si se cancela, vuelve el analisis que ya estaba
+    s.backup = s.temporary ? std::vector<Result>{} : s.results;
+    s.restore = !s.backup.empty();
+    s.temporary = s.wantTemporary;
+    s.wantTemporary = false;
     s.results.clear();
     s.targets.clear();
     s.notes.clear();
@@ -622,7 +666,6 @@ static std::string fileKey(GJGameLevel* level) {
         key = "local-";
         for (char c : std::string(level->m_levelName)) key += std::isalnum(static_cast<unsigned char>(c)) ? c : '_';
     }
-    if (inEditor()) key += "-editor";
     return key;
 }
 
@@ -632,7 +675,7 @@ static std::filesystem::path macroPath(GJGameLevel* level) {
 
 void saveResults(GJGameLevel* level) {
     auto& s = state();
-    if (s.results.empty()) return;
+    if (s.results.empty() || s.temporary) return;
     auto list = matjson::Value::array();
     for (auto const& r : s.results) {
         auto o = matjson::Value::object();
@@ -653,9 +696,17 @@ void saveResults(GJGameLevel* level) {
 
 static void finish(GJBaseGameLayer* layer) {
     auto& s = state();
+    s.restore = false;
+    for (auto const& o : s.old) {
+        if (s.targets.empty() || !o.stale) continue;
+        bool again = std::any_of(s.results.begin(), s.results.end(), [&](Result const& r) {
+            return r.down == o.down && r.p1 == o.p1 && r.button == o.button && std::abs(r.time - r.shift - o.time) < 0.6;
+        });
+        if (!again) s.results.push_back(o);
+    }
     s.targets.clear();
     std::stable_sort(s.results.begin(), s.results.end(), [](Result const& x, Result const& y) { return x.time < y.time; });
-    if (inEditor()) s.savedHash = s.seen;
+    s.savedHash = inEditor() ? s.seen : 0;
     if (s.canRepair) { // copia de la macro original para deshacer
         auto path = macroPath(layer->m_level);
         std::error_code ec;
@@ -667,7 +718,7 @@ static void finish(GJBaseGameLayer* layer) {
             int n = 0;
             for (auto const& x : s.results) csv += fmt::format("{},{:.4f},{},{},{},{:.4f},{}\n",
                 ++n, x.time, x.button, x.p1 ? 1 : 2, x.down ? "press" : "release", x.window, x.tag);
-            (void) utils::file::writeString(utf(saveDir() /
+            if (!s.temporary) (void) utils::file::writeString(utf(saveDir() /
                 fmt::format("resultados-{}.csv", fileKey(layer->m_level))), csv);
             saveResults(layer->m_level);
             if (s.macro.imported) { s.last = s.macro; save(layer->m_level, s.last); }
@@ -817,7 +868,8 @@ Run load(GJGameLevel* level) {
 
 std::string overlayText() {
     auto& s = state();
-    if (s.mode != Mode::Analyze) return s.feedback;
+    if (s.mode != Mode::Analyze)
+        return std::chrono::steady_clock::now() - s.feedbackAt < std::chrono::seconds(3) ? s.feedback : std::string();
     if (s.phase == 6) return "Matching the macro to the level...\nF6 cancels";
     if (s.phase == 5) return "Preparing: one full run first\nF6 cancels";
     if (s.phase >= 3) return "Fixing the clicks that now die...\nF6 cancels";

@@ -143,7 +143,8 @@ class MenuPopup : public Popup {
         button(m_menu, "Report", {170.f, 62.f}, 100.f, [] { exportReport(); }, "GJ_button_04.png");
         button(m_menu, "Recalculate", {280.f, 62.f}, 100.f, [this] { run(reanalyze); }, "GJ_button_04.png");
         button(m_menu, "Undo repair", {390.f, 62.f}, 100.f, [] { restoreMacro(); }, "GJ_button_04.png");
-        button(m_menu, "All settings", {CX, 30.f}, 110.f, [] { openSettingsPopup(Mod::get()); }, "GJ_button_05.png");
+        button(m_menu, "Quick check", {220.f, 30.f}, 100.f, [this] { run(quickAnalysis); });
+        button(m_menu, "All settings", {350.f, 30.f}, 100.f, [] { openSettingsPopup(Mod::get()); }, "GJ_button_05.png");
     }
 
     void refreshMacros() {
@@ -156,15 +157,6 @@ class MenuPopup : public Popup {
             self->m_scanning = false;
             if (s_tab == 1 && self->getParent()) self->rebuild();
         });
-    }
-
-    static std::string ago(std::filesystem::file_time_type time) {
-        auto hours = std::chrono::duration_cast<std::chrono::hours>(std::filesystem::file_time_type::clock::now() - time).count();
-        auto days = hours / 24;
-        if (days <= 0) return "today";
-        if (days == 1) return "yesterday";
-        if (days < 60) return fmt::format("{} days ago", days);
-        return fmt::format("{} months ago", days / 30);
     }
 
     void macros() {
@@ -226,7 +218,7 @@ class MenuPopup : public Popup {
             m_rows->addChild(badge);
             auto type = text(f.type, {138.f, y - 7.5f}, 0.25f, {255, 255, 255}, 28.f);
             type->setAnchorPoint({0.5f, 0.5f});
-            text(fmt::format("{}  -  {}  -  {}", f.source, ago(f.time),
+            text(fmt::format("{}  -  {}  -  {}", f.source, f.date,
                 f.size < 1024 ? std::string("<1 KB") : fmt::format("{} KB", f.size / 1024)),
                 {160.f, y - 7.f}, 0.5f, {190, 190, 200}, 215.f, "chatFont.fnt");
             button(menu, used ? "In use" : "Load", {415.f, y}, 48.f, [this, i] {

@@ -59,6 +59,19 @@ std::string typeOf(fs::path const& p) {
     return ext;
 }
 
+// fecha de creacion exacta del archivo
+std::string createdOn(fs::path const& p) {
+#ifdef GEODE_IS_WINDOWS
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    FILETIME local;
+    SYSTEMTIME t;
+    if (GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &data) &&
+        FileTimeToLocalFileTime(&data.ftCreationTime, &local) && FileTimeToSystemTime(&local, &t))
+        return fmt::format("{:02}/{:02}/{} {:02}:{:02}", int(t.wDay), int(t.wMonth), int(t.wYear), int(t.wHour), int(t.wMinute));
+#endif
+    return "unknown date";
+}
+
 void scan(fs::path const& root, int depth, std::vector<FoundMacro>& out, std::chrono::steady_clock::time_point stop) {
     std::error_code ec;
     fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
@@ -69,7 +82,7 @@ void scan(fs::path const& root, int depth, std::vector<FoundMacro>& out, std::ch
             auto time = it->last_write_time(e);
             auto size = it->file_size(e);
             out.push_back({it->path(), utf(it->path().filename()), utf(it->path().parent_path().filename()), time,
-                size, sourceOf(it->path()), typeOf(it->path())});
+                size, sourceOf(it->path()), typeOf(it->path()), createdOn(it->path())});
         }
         it.increment(ec);
     }
