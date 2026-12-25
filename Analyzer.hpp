@@ -1,0 +1,89 @@
+#pragma once
+#include <algorithm>
+#include <set>
+#include <vector>
+
+// Logica pura (sin Geode): decide que desplazamiento probar y junta el resultado.
+// Unidad: sub-pasos de 1/div de frame. 0 = input original.
+namespace afw {
+
+enum class Precision { Fast, Normal, Max };
+
+struct Search {
+    int lo, hi;   // limites por los inputs vecinos (incluidos)
+    int cap;      // ventana maxima en sub-pasos
+    Precision mode;
+
+    int offset = 0;          // prueba pendiente
+    bool done = false, desync = false, capped = false, split = false;
+    std::set<int> ok;
+
+    int side = 0, dir = -1, step = 1, good = 0, bad = 0;
+    bool bisect = false;
+    int scan = 0;
+
+    Search(int lo, int hi, int cap, Precision mode) : lo(lo), hi(hi), cap(cap), mode(mode) {}
+
+    int count() const { return static_cast<int>(ok.size()); }
+
+    void report(bool survived) {
+        if (done) return;
+        if (survived) ok.insert(offset);
+        if (offset == 0 && ok.empty() && !started) { desync = done = true; return; }
+        if (count() > cap) { capped = done = true; return; }
+        if (!started) {
+            started = true;
+            if (mode == Precision::Max) { scan = std::max(lo, -cap); nextScan(); }
+            else startSide();
+            return;
+        }
+        if (mode == Precision::Max) return nextScan();
+        if (mode == Precision::Normal) {
+            if (survived) probe(offset + dir); else nextSide();
+            return;
+        }
+        // Fast: duplicar el salto hasta fallar y despues biseccion
+        if (survived) good = offset; else { bad = offset; bisect = true; }
+        if (bisect) {
+            if (std::abs(bad - good) <= 1) { fillTo(good); nextSide(); }
+            else offset = (good + bad) / 2;
+        } else {
+            int limit = dir < 0 ? lo : hi;
+            if (good == limit) { fillTo(good); nextSide(); return; }
+            step *= 2;
+            offset = dir < 0 ? std::max(lo, good - step) : std::min(hi, good + step);
+        }
+    }
+
+private:
+    bool started = false;
+
+    void fillTo(int edge) {
+        for (int o = 0; o != edge; o += dir) ok.insert(o);
+        ok.insert(edge);
+        if (count() > cap) capped = done = true;
+    }
+    void probe(int o) {
+        if (o < lo || o > hi) nextSide(); else offset = o;
+    }
+    void startSide() {
+        dir = side == 0 ? -1 : 1;
+        step = 1; good = 0; bisect = false;
+        probe(dir);
+    }
+    void nextSide() {
+        if (done) return;
+        if (++side > 1) done = true; else startSide();
+    }
+    void nextScan() {
+        if (scan == 0) ++scan;
+        if (scan > std::min(hi, cap)) {
+            done = true;
+            if (!ok.empty()) split = *ok.rbegin() - *ok.begin() + 1 != count();
+            return;
+        }
+        offset = scan++;
+    }
+};
+
+} // namespace afw

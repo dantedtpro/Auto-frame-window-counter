@@ -1,0 +1,181 @@
+#pragma once
+#include <Geode/Geode.hpp>
+#include "Analyzer.hpp"
+#include "Precision.hpp"
+#include "Coach.hpp"
+#include "Diff.hpp"
+#include "Notes.hpp"
+#include "Report.hpp"
+#include <map>
+#include <chrono>
+#include <filesystem>
+#include <cmath>
+#include <optional>
+
+namespace afw {
+
+struct Input {
+    double time;              // frame (240 TPS) + fraccion
+    int button;
+    bool p1, down;
+    float x = 0, y = 0;       // posicion del jugador
+    bool hold = false;        // ship/wave/robot/swing: el release importa (en releases)
+};
+
+struct Run {
+    std::vector<Input> inputs;
+    int end = 0;              // ultimo frame alcanzado
+    bool completed = false;
+    bool imported = false;    // macro de otro bot: tus intentos no la pisan
+};
+
+struct Result {
+    double time; int button; bool p1, down; double window; std::string tag;
+    double early = 0, late = 0; float x = 0, y = 0;
+    Habit habit;
+    bool extra = false;       // se puede sacar sin morir
+    double move = 0, gain = 0; // ruta: mover este click agranda la ventana siguiente
+    bool stale = false;       // el nivel cambio despues de medirlo
+    double shift = 0, delta = 0; // reparacion: corrimiento y cambio de ancho
+    double chainLo = -1, chainHi = -1; // ventana del siguiente segun donde hagas este
+    std::string note;         // aclaracion para el HUD
+    bool hit = false;         // lo clickeaste en este intento
+    bool valid() const { return tag != "desync" && tag != "?"; }
+};
+
+// Geode 6 usa asp::fs::Path; aca se trabaja con std::filesystem
+inline std::filesystem::path saveDir() { return std::filesystem::path(geode::Mod::get()->getSaveDir().native()); }
+inline std::filesystem::path configDir() { return std::filesystem::path(geode::Mod::get()->getConfigDir().native()); }
+inline std::string utf(std::filesystem::path const& p) { auto u = p.u8string(); return {u.begin(), u.end()}; }
+
+struct FoundMacro {
+    std::filesystem::path path;
+    std::string name, folder;
+    std::filesystem::file_time_type time;
+    std::uintmax_t size = 0;
+    std::string source, type;
+};
+
+enum class Mode { Record, Play, Analyze };
+
+struct Fix { double press, release; int kind; }; // 0 mover, 1 saltear, 2 micro-click
+
+struct State {
+    Mode mode = Mode::Record;
+    int tick = 0;
+    double accum = 0, fullStep = 0;
+    bool injecting = false, resetting = false, dead = false, completed = false;
+    int deathTick = -1;
+
+    Run cur, last, macro;     // macro = copia que se reproduce
+    std::vector<Input> queue; // inputs de esta pasada
+    size_t next = 0;
+    std::vector<Input> pending[2]; // sub-frame, [0]=P1 [1]=P2
+
+    std::vector<Result> results;
+    size_t index = 0;
+    std::optional<Search> search;
+    int div = 1;
+
+    bool oldTest = false;
+    int attempts = 0, jumps = 0, clicks = 0;
+
+    std::vector<Obj> objects; // foto del nivel (editor)
+    uint64_t seen = 0, savedHash = 0;
+    int changedId = 0;
+    std::vector<Result> old;
+    std::vector<Fix> fixes;
+    size_t fix = 0;
+    bool canRepair = false;
+    double pendingShift = 0;
+    bool fresh = false;       // run nuevo en el editor: analizar solo
+    size_t culprit = 0;
+    int goal = 0, repairs = 0;
+    double broken = -1;
+    std::vector<std::pair<double, double>> moved; // {tiempo nuevo, corrimiento}
+    cocos2d::CCPoint camera;
+    float zoom = 1;
+    std::map<double, std::string> notes; // nota pendiente por tiempo del click
+    std::vector<double> targets; // solo estos clicks (al editar)
+    bool held[2][4] = {};        // botones apretados en el intento
+    bool out = false;            // el ultimo click quedo fuera de su ventana
+    bool converged = false;      // la prueba volvio al recorrido original
+    double settle = 0;
+    StartPosObject* startPos = nullptr;
+    int align = 0, bestTick = -1; // macro offset search
+    double bestOffset = 0;
+    bool autoReplay = false;
+    int phase = 0; // 3 probando arreglo, 4 buscando donde muere            // 0 ventana, 1 click de mas, 2 ruta
+    std::vector<int> cands, counts;
+    size_t follow = 0;        // click siguiente (ruta)
+    int from = 0;             // frame donde empezo el intento
+    bool partial = false;     // intento desde checkpoint: no sirve como run
+    std::map<CheckpointObject*, int> checkpoints;
+    int end = 0;              // largo del run medido
+    double lstar = 0;
+    std::string feedback;     // tu timing contra el medido
+    bool markersDirty = false, hidden = false;
+    float introLeft = 0;
+    std::chrono::steady_clock::time_point started;
+};
+
+State& state();
+void startAttempt();
+void closeAttempt(bool completed);
+void record(GJBaseGameLayer* layer, bool down, int button, bool p1);
+void inject(GJBaseGameLayer* layer);
+void toggleAnalysis();
+void togglePlayback();
+void stopBusy(char const* msg);
+void stepBusy(GJBaseGameLayer* layer);
+GJBaseGameLayer* activeLayer();
+bool inEditor();
+void save(GJGameLevel* level, Run const& run);
+Run load(GJGameLevel* level);
+std::string overlayText();
+float progress();
+void loadResults(GJGameLevel* level);
+void updatePrecision();
+void reanalyze();
+void watchLevel();
+void restoreMacro();
+std::vector<Obj> snapshot(GJBaseGameLayer* layer);
+uint64_t levelHash(std::vector<Obj> const& list);
+void deathReport();
+std::vector<Click> clickList();
+void exportReport();
+void scanMacros(geode::Function<void(std::vector<FoundMacro>)> done);
+bool useMacro(std::filesystem::path const& path);
+void forgetImport();
+void removeMacro(GJGameLevel* level);
+void saveResults(GJGameLevel* level);
+struct Band { double lo, hi; cocos2d::ccColor3B color; bool on; std::string name; };
+std::vector<Band>& bands();
+void saveBands();
+void resetBands();
+int tiers();
+int tierOf(double window);
+std::string tierShort(int tier);
+std::string soundFile(double window);
+void videoSound(std::string const& file);
+void restart();
+void fastClear();
+bool fastChecking();
+void fastStep();
+void fastTick();
+bool fastPromote();
+void fastVerify(bool died);
+void fastRestart();
+bool recording();
+int videoFps();
+void recordVideo();
+void captureFrame(int copies);
+void finishVideo();
+cocos2d::ccColor3B tierColor(int tier);
+void refreshVisuals(GJBaseGameLayer* layer);
+void showIntro(GJBaseGameLayer* layer);
+void openMenu(geode::Function<void()> resume);
+
+inline bool busy() { return state().mode != Mode::Record; }
+
+} // namespace afw

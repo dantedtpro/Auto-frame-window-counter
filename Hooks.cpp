@@ -1,0 +1,275 @@
+#include "Session.hpp"
+#include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/PlayLayer.hpp>
+#include <Geode/modify/LevelEditorLayer.hpp>
+#include <Geode/modify/PlayerObject.hpp>
+#include <Geode/modify/PauseLayer.hpp>
+#include <Geode/modify/EditorPauseLayer.hpp>
+#include <Geode/modify/EditorUI.hpp>
+#include <Geode/modify/GameStatsManager.hpp>
+#include <Geode/utils/cocos.hpp>
+
+using namespace geode::prelude;
+
+namespace afw { void sendPending(GJBaseGameLayer*, Input const&); }
+
+static void drawOverlay(GJBaseGameLayer* layer) { afw::refreshVisuals(layer); }
+
+static void markDeath() {
+    auto& s = afw::state();
+    if (!s.dead) { s.dead = true; s.deathTick = s.tick; }
+}
+
+class $modify(GJBaseGameLayer) {
+    void update(float dt) {
+        auto& intro = afw::state().introLeft;
+        if (intro > 0 && afw::activeLayer() == this) {
+            intro -= dt;
+        } else if (!afw::busy() || afw::activeLayer() != this) {
+            GJBaseGameLayer::update(dt);
+        } else {
+            // turbo (solo analisis): varios updates por cada frame dibujado
+            auto budget = std::chrono::milliseconds(Mod::get()->getSettingValue<int64_t>("speed-ms"));
+            auto start = std::chrono::steady_clock::now();
+            bool analyzing = afw::state().mode == afw::Mode::Analyze;
+            do {
+                GJBaseGameLayer::update(analyzing ? 1.f / 60.f : afw::recording() ? 1.f / afw::videoFps() : dt);
+                if (analyzing) afw::fastStep();
+                // si el editor freno el playtest, fue una muerte
+                if (afw::inEditor() && m_playbackMode != PlaybackMode::Playing) markDeath();
+                afw::stepBusy(this);
+            } while (analyzing && afw::state().mode == afw::Mode::Analyze &&
+                     std::chrono::steady_clock::now() - start < budget);
+            if (afw::state().mode == afw::Mode::Analyze && afw::inEditor()) { // la vista no se mueve
+                auto& s = afw::state();
+                m_objectLayer->setPosition(s.camera);
+                m_objectLayer->setScale(s.zoom);
+                m_player1->setVisible(false);
+                m_player2->setVisible(false);
+            }
+        }
+        drawOverlay(this);
+        if (afw::recording() && afw::activeLayer() == this) afw::captureFrame(1);
+    }
+
+    void processCommands(float dt, bool isHalfTick, bool isLastTick) {
+        if (dt > 0 && !isHalfTick) {
+            auto& s = afw::state();
+            if (s.accum > 0) s.fullStep = s.accum;
+            s.accum = 0;
+            ++s.tick;
+            if (afw::busy()) { afw::fastTick(); afw::inject(this); }
+        }
+        GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
+    }
+
+    void handleButton(bool down, int button, bool isPlayer1) {
+        auto& s = afw::state();
+        // durante replay/analisis se ignoran los clicks del usuario
+        if (afw::busy() && !s.injecting && !s.resetting) return;
+        if (!afw::busy()) afw::record(this, down, button, isPlayer1);
+        GJBaseGameLayer::handleButton(down, button, isPlayer1);
+    }
+};
+
+class $modify(PlayerObject) {
+    static void onModify(auto& self) {
+        // despues de CBF, para ver los pasos ya partidos
+        (void) self.setHookPriority("PlayerObject::update", Priority::Late);
+    }
+
+    void playerDestroyed(bool noEffects) {
+        auto editor = LevelEditorLayer::get();
+        bool mine = !PlayLayer::get() && editor &&
+            (this == editor->m_player1 || this == editor->m_player2);
+        if (mine) {
+            if (afw::busy()) markDeath();
+            else {
+                afw::closeAttempt(false);
+                if (!afw::state().dead) afw::deathReport();
+                afw::state().dead = true;
+            }
+        }
+        PlayerObject::playerDestroyed(noEffects || (mine && afw::busy()));
+    }
+
+    void update(float dt) {
+        auto layer = m_gameLayer;
+        if (!layer || (this != layer->m_player1 && this != layer->m_player2))
+            return PlayerObject::update(dt);
+
+        auto& s = afw::state();
+        int who = this == layer->m_player1 ? 0 : 1;
+        if (afw::busy() && !s.pending[who].empty()) {
+            auto list = std::move(s.pending[who]);
+            s.pending[who].clear();
+            double done = 0;
+            for (auto const& in : list) {
+                double frac = in.time - std::floor(in.time);
+                if (frac > done) {
+                    PlayerObject::update(static_cast<float>(dt * (frac - done)));
+                    layer->checkCollisions(this, 0.f, true);
+                    done = frac;
+                }
+                afw::sendPending(layer, in);
+            }
+            return PlayerObject::update(static_cast<float>(dt * (1.0 - done)));
+        }
+        PlayerObject::update(dt);
+        if (who == 0) s.accum += dt;
+    }
+};
+
+class $modify(PlayLayer) {
+    bool init(GJGameLevel* level, bool dontCreateObjects) {
+        auto& s = afw::state();
+        s = afw::State{};
+        if (!PlayLayer::init(level, dontCreateObjects)) return false;
+        afw::loadResults(level);
+        return true;
+    }
+
+    void resetLevel() {
+        afw::closeAttempt(false);
+        afw::startAttempt();
+        PlayLayer::resetLevel();
+    }
+
+    void destroyPlayer(PlayerObject* player, GameObject* object) {
+        if (afw::busy() && object != m_anticheatSpike) {
+            auto& s = afw::state();
+            if (!s.dead) { s.dead = true; s.deathTick = s.tick; }
+            return; // sin animacion ni stats
+        }
+        PlayLayer::destroyPlayer(player, object);
+        if (!afw::busy() && m_player1 && m_player1->m_isDead) {
+            afw::closeAttempt(false);
+            auto& s = afw::state();
+            s.dead = true; // ignora clicks hasta reiniciar
+            afw::deathReport();
+        }
+    }
+
+    void levelComplete() {
+        if (afw::busy()) { afw::state().completed = true; return; }
+        afw::closeAttempt(true);
+        afw::state().dead = true;
+        afw::save(m_level, afw::state().last);
+        PlayLayer::levelComplete();
+    }
+
+    void loadFromCheckpoint(CheckpointObject* object) {
+        PlayLayer::loadFromCheckpoint(object);
+        auto& s = afw::state();
+        auto it = s.checkpoints.find(object);
+        if (it != s.checkpoints.end()) s.tick = s.from = it->second; // el timing sigue alineado en practica
+        s.cur = {};
+        s.partial = true;
+    }
+
+    void storeCheckpoint(CheckpointObject* checkpoint) {
+        afw::state().checkpoints[checkpoint] = afw::state().tick;
+        PlayLayer::storeCheckpoint(checkpoint);
+    }
+
+    void startMusic() {
+        if (!afw::busy()) PlayLayer::startMusic();
+    }
+
+    void onQuit() {
+        if (afw::busy()) afw::stopBusy(nullptr);
+        afw::closeAttempt(false);
+        afw::save(m_level, afw::state().last);
+        afw::saveResults(m_level);
+        PlayLayer::onQuit();
+    }
+};
+
+class $modify(AFWEditor, LevelEditorLayer) {
+    bool init(GJGameLevel* level, bool noUI) {
+        afw::state() = afw::State{};
+        if (!LevelEditorLayer::init(level, noUI)) return false;
+        afw::loadResults(level);
+        this->schedule(schedule_selector(AFWEditor::watch), 0.2f);
+        return true;
+    }
+
+    void watch(float) { afw::watchLevel(); }
+
+    void onPlaytest() {
+        afw::startAttempt();
+        LevelEditorLayer::onPlaytest();
+    }
+
+    void onStopPlaytest() {
+        if (afw::busy()) {
+            if (!afw::state().resetting) markDeath(); // lo freno el juego
+        } else {
+            afw::closeAttempt(false);
+            afw::save(m_level, afw::state().last);
+            afw::saveResults(m_level);
+        }
+        LevelEditorLayer::onStopPlaytest();
+    }
+
+    void postUpdate(float dt) {
+        LevelEditorLayer::postUpdate(dt);
+        drawOverlay(this);
+    }
+};
+
+class $modify(EditorUI) {
+    void onStopPlaytest(CCObject* sender) {
+        // sender != nullptr: lo toco el usuario, se cancela todo
+        if (sender && afw::busy()) return afw::stopBusy("Cancelled");
+        EditorUI::onStopPlaytest(sender);
+    }
+};
+
+static void addLogoButton(CCNode* parent, geode::Function<void()> resume) {
+    auto sprite = CCSprite::create("afw-button.png"_spr);
+    if (!sprite) return;
+    sprite->setScale(34.f / sprite->getContentWidth());
+    auto button = CCMenuItemExt::createSpriteExtra(sprite,
+        [resume = std::move(resume)](auto) mutable { afw::openMenu(std::move(resume)); });
+    button->setID("menu-button"_spr);
+    auto menu = CCMenu::create();
+    menu->addChild(button);
+    menu->setPosition({26.f, 26.f});
+    parent->addChild(menu, 20);
+}
+
+class $modify(EditorPauseLayer) {
+    void customSetup() {
+        EditorPauseLayer::customSetup();
+        addLogoButton(this, [this] { this->onResume(nullptr); });
+    }
+};
+
+class $modify(GameStatsManager) {
+    void incrementStat(char const* key, int amount) {
+        if (!afw::busy()) GameStatsManager::incrementStat(key, amount);
+    }
+};
+
+class $modify(PauseLayer) {
+    void customSetup() {
+        PauseLayer::customSetup();
+        addLogoButton(this, [this] { this->onResume(nullptr); });
+    }
+};
+
+$on_mod(Loaded) {
+    listenForKeybindSettingPresses("key-analyze", [](Keybind const&, bool down, bool repeat, double) {
+        if (down && !repeat) afw::toggleAnalysis();
+    });
+    listenForKeybindSettingPresses("key-recalc", [](Keybind const&, bool down, bool repeat, double) {
+        if (down && !repeat) afw::reanalyze();
+    });
+    listenForKeybindSettingPresses("key-video", [](Keybind const&, bool down, bool repeat, double) {
+        if (down && !repeat) afw::recordVideo();
+    });
+    listenForKeybindSettingPresses("key-play", [](Keybind const&, bool down, bool repeat, double) {
+        if (down && !repeat) afw::togglePlayback();
+    });
+}
