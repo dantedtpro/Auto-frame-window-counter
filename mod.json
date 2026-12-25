@@ -5,7 +5,7 @@
   },
   "id": "dantedtpro.auto-frame-window",
   "name": "Auto Frame Window Counter",
-  "version": "v1.6.0",
+  "version": "v1.7.0",
   "developer": "dantedtpro",
   "description": "Measures frame windows by replaying your run or a macro. For practice and analysis only.",
   "settings": {
@@ -52,6 +52,20 @@
       "default": 120,
       "min": 1,
       "max": 2400
+    },
+    "margin-frames": {
+      "name": "Margin after next click",
+      "description": "An attempt is valid if it reaches the next click and survives these extra frames. Higher is stricter: in ship and spam it can turn small drifts into fake 1-frame windows.",
+      "type": "int",
+      "default": 15,
+      "min": 0,
+      "max": 240
+    },
+    "adapt-next": {
+      "name": "Re-time next click",
+      "description": "If a moved click only dies after the next one, tries the next click up to 2 frames earlier or later, like a player would. Outside ship, wave and swing.",
+      "type": "bool",
+      "default": true
     },
     "until-next": {
       "name": "Count from next input",
@@ -254,14 +268,6 @@
       "description": "Draws a ring with the window number where each click happens.",
       "type": "bool",
       "default": true
-    },
-    "ring-max": {
-      "name": "Ring limit (frames)",
-      "description": "Only windows of this size or smaller get a ring.",
-      "type": "float",
-      "default": 12,
-      "min": 1,
-      "max": 60
     },
     "rings-after-pass": {
       "name": "Rings appear when passed",

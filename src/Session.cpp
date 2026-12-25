@@ -100,6 +100,7 @@ void record(GJBaseGameLayer* layer, bool down, int button, bool p1) {
     if (auto pl = p1 ? layer->m_player1 : layer->m_player2) {
         in.x = pl->getPositionX(); in.y = pl->getPositionY();
         in.hold = pl->m_isShip || pl->m_isDart || pl->m_isRobot || pl->m_isSwing;
+        in.fly = pl->m_isShip || pl->m_isDart || pl->m_isSwing;
     }
     s.cur.inputs.push_back(in);
     judge(in);
@@ -113,6 +114,7 @@ static void send(GJBaseGameLayer* layer, Input const& in) {
             if (auto pl = in.p1 ? layer->m_player1 : layer->m_player2) {
                 m.x = pl->getPositionX(); m.y = pl->getPositionY();
                 m.hold = pl->m_isShip || pl->m_isDart || pl->m_isRobot || pl->m_isSwing;
+                m.fly = pl->m_isShip || pl->m_isDart || pl->m_isSwing;
             }
             break;
         }
@@ -281,13 +283,21 @@ static int deadline() {
     if (s.phase == 1) {
         size_t n = find(s.index, true);
         from = n < in.size() ? in[n].time : s.macro.end;
-    } else if (untilNext && i + 1 < in.size()) from = in[i + 1].time;
+    } else if (untilNext) {
+        size_t n = i + 1;
+        while (n < in.size() && !in[n].down) ++n;
+        if (n < in.size()) {
+            from = in[n].time;
+            extra = in[i].fly ? 1 : static_cast<int>(Mod::get()->getSettingValue<int64_t>("margin-frames"));
+        }
+    }
     int target = static_cast<int>(from) + extra;
     // no se puede exigir mas de lo que llego el run original
     return std::min(target, s.macro.completed ? target : s.macro.end - 1);
 }
 
 static constexpr int ALIGN[] = {0, -1, 1, -2, 2};
+static constexpr int ADAPT[] = {0, -1, 1, -2, 2};
 
 static void shiftMacro(std::vector<Input>& list, double frames) {
     for (auto& in : list) in.time = std::max(0.0, in.time + frames);
@@ -322,7 +332,11 @@ static void launch() {
         }
         else if (s.queue[release].time <= s.queue[i].time) s.queue[release].time = s.queue[i].time + hold;
     };
-    if (s.phase == 0 && !fastChecking()) movePress(s.index, s.search->offset);
+    if (s.phase == 0 && !fastChecking()) {
+        movePress(s.index, s.search->offset);
+        size_t next = find(s.index, true);
+        if (s.adapt && next < s.queue.size()) movePress(next, ADAPT[s.adapt] * s.div);
+    }
     if (s.phase == 2) {
         movePress(s.index, s.cands[s.counts.size()]);
         movePress(s.follow, s.search->offset);
@@ -506,6 +520,7 @@ void toggleAnalysis() {
     // si se cancela, vuelve el analisis que ya estaba
     s.backup = s.temporary ? std::vector<Result>{} : s.results;
     s.restore = !s.backup.empty();
+    s.adapt = 0;
     s.temporary = s.wantTemporary;
     s.wantTemporary = false;
     s.results.clear();
@@ -595,6 +610,16 @@ void stepBusy(GJBaseGameLayer* layer) {
         if (s.phase == -1) return finish(layer);
         return launch();
     }
+    // murio recien despues del siguiente click: probar reajustandolo, como haria un jugador
+    if (s.phase == 0 && died && s.search->offset != 0 && Mod::get()->getSettingValue<bool>("adapt-next")) {
+        size_t next = find(s.index, true);
+        if (next < s.macro.inputs.size() && !s.macro.inputs[s.index].fly && s.deathTick > s.macro.inputs[next].time &&
+            s.adapt + 1 < static_cast<int>(std::size(ADAPT))) {
+            ++s.adapt;
+            return launch();
+        }
+    }
+    s.adapt = 0;
     bool more = false; // queda otra prueba para este mismo click
     bool baseline = s.phase == 0 && s.search->offset == 0 && !died;
     if (s.phase == 1) {
@@ -829,7 +854,7 @@ void save(GJGameLevel* level, Run const& run) {
     for (auto const& in : run.inputs) {
         auto o = matjson::Value::object();
         o["t"] = in.time; o["b"] = in.button; o["p1"] = in.p1; o["d"] = in.down;
-        o["x"] = in.x; o["y"] = in.y; o["h"] = in.hold;
+        o["x"] = in.x; o["y"] = in.y; o["h"] = in.hold; o["f"] = in.fly;
         list.push(std::move(o));
     }
     root["end"] = run.end;
@@ -861,7 +886,8 @@ Run load(GJGameLevel* level) {
             o["d"].asBool().unwrapOr(false),
             static_cast<float>(o["x"].asDouble().unwrapOr(0)),
             static_cast<float>(o["y"].asDouble().unwrapOr(0)),
-            o["h"].asBool().unwrapOr(true)});
+            o["h"].asBool().unwrapOr(true),
+            o["f"].asBool().unwrapOr(false)});
     }
     return run;
 }

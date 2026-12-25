@@ -19,6 +19,12 @@ template <class T> static T setting(char const* key) { return Mod::get()->getSet
 
 static bool passed(Result const& r) { return r.time <= state().tick; }
 
+static bool listed(Result const& r) {
+    if (!r.valid() || (!r.down && !setting<bool>("measure-releases"))) return false;
+    int t = tierOf(r.window);
+    return t >= 0 && t < 12 && bands()[t].on;
+}
+
 static bool watching() {
     if (inEditor()) return LevelEditorLayer::get()->m_playbackMode == PlaybackMode::Playing;
     return state().mode == Mode::Play || recording() ||
@@ -48,12 +54,11 @@ static void drawMarkers(GJBaseGameLayer* layer) {
     if (!setting<bool>("markers")) return;
     auto root = CCNode::create();
     root->setID("markers"_spr);
-    double max = setting<double>("ring-max");
     int count = 0;
     bool releases = setting<bool>("measure-releases");
     for (auto const& r : state().results) {
-        if (!r.down && !releases) continue;
-        if ((r.valid() && r.window > max) || ++count > 1500) continue;
+        if (r.valid() ? !listed(r) : (!r.down && !releases)) continue;
+        if (++count > 1500) continue;
         auto c = r.valid() ? tierColor(tierOf(r.window)) : ccColor3B{160, 160, 160};
         auto one = CCNode::create();
         one->setTag(static_cast<int>(r.time)); // para mostrarlo recien al pasar
@@ -159,7 +164,7 @@ void refreshVisuals(GJBaseGameLayer* layer) {
     auto& s = state();
     if (s.introLeft <= 0)
         if (auto card = parent->getChildByID("intro"_spr)) card->removeFromParent();
-    if (s.markersDirty && !busy()) { s.markersDirty = false; drawMarkers(layer); }
+    if (s.markersDirty && s.mode != Mode::Analyze) { s.markersDirty = false; drawMarkers(layer); }
     if (auto markers = layer->m_objectLayer->getChildByID("markers"_spr)) {
         markers->setVisible(inEditor() ? s.showInEditor : watching());
         bool after = setting<bool>("rings-after-pass") && (s.mode == Mode::Play || PlayLayer::get());
@@ -208,9 +213,8 @@ void refreshVisuals(GJBaseGameLayer* layer) {
     int count[12] = {};
     Result const* last = nullptr;
     for (auto const& r : s.results) {
-        if (!r.valid() || !passed(r)) continue;
-        int t = tierOf(r.window);
-        if (t >= 0 && t < 12) ++count[t];
+        if (!listed(r) || !passed(r)) continue;
+        ++count[tierOf(r.window)];
         if (!last || r.time > last->time) last = &r;
     }
     // sonido al aparecer cada ventana

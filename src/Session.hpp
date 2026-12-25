@@ -20,6 +20,7 @@ struct Input {
     bool p1, down;
     float x = 0, y = 0;       // posicion del jugador
     bool hold = false;        // ship/wave/robot/swing: el release importa (en releases)
+    bool fly = false;         // ship/wave/swing: se maniobra todo el tiempo
 };
 
 struct Run {
@@ -105,6 +106,7 @@ struct State {
     std::vector<Result> backup;  // analisis anterior, por si se cancela
     bool restore = false;
     std::chrono::steady_clock::time_point feedbackAt;
+    int adapt = 0;               // reintentos moviendo el siguiente press
     bool converged = false;      // la prueba volvio al recorrido original
     double settle = 0;
     StartPosObject* startPos = nullptr;
