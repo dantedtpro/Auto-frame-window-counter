@@ -9,8 +9,13 @@ namespace afw {
 
 State& state() { static State s; return s; }
 
+static int subDivision() {
+    auto sub = Mod::get()->getSettingValue<std::string>("subframe");
+    return sub == "1/2" ? 2 : sub == "1/4" ? 4 : sub == "1/8" ? 8 : sub == "1/16" ? 16 : 1;
+}
+
 static bool needReference() {
-    return Mod::get()->getSettingValue<bool>("checkpoint-start") || Mod::get()->getSettingValue<bool>("skip-repeat");
+    return Mod::get()->getSettingValue<bool>("checkpoints") || Mod::get()->getSettingValue<bool>("rejoin");
 }
 
 static std::filesystem::path macroPath(GJGameLevel* level);
@@ -297,7 +302,7 @@ static int deadline() {
 }
 
 static constexpr int ALIGN[] = {0, -1, 1, -2, 2};
-static constexpr int ADAPT[] = {0, -1, 1, -2, 2};
+static constexpr int ADAPT[] = {0, -1, 1};
 
 static void shiftMacro(std::vector<Input>& list, double frames) {
     for (auto& in : list) in.time = std::max(0.0, in.time + frames);
@@ -374,18 +379,37 @@ static void launch() {
 }
 
 // arranca la busqueda de ruta si tiene sentido
+// se queda con la parte de la macro que funciona
+static bool truncateAt(int tick) {
+    auto& s = state();
+    int percent = s.macro.end > 0 ? tick * 100 / s.macro.end : 0;
+    std::erase_if(s.macro.inputs, [&](Input const& in) { return in.time >= tick; });
+    s.macro.end = s.end = tick;
+    s.macro.completed = false;
+    s.fixing = false;
+    s.index = 0;
+    if (s.macro.inputs.empty() || !prepare()) return false;
+    notify(fmt::format("The macro dies about {}% of the way. Only that part is measured", percent));
+    afterAlign();
+    return true;
+}
+
 static void startRepair() {
     auto& s = state();
     s.fixes.clear();
     int range = static_cast<int>(Mod::get()->getSettingValue<int64_t>("repair-frames"));
-    for (int k = 1; k <= range; ++k)
-        for (double o : {double(k), double(-k)}) {
+    std::vector<double> steps;
+    if (s.fixing) steps = {-1, 1, -0.5, 0.5, -2, 2, -0.25, 0.25, -3, 3}; // desincronizacion: ajustes finos
+    else for (int k = 1; k <= range; ++k) { steps.push_back(k); steps.push_back(-k); }
+    for (double o : steps) {
             s.fixes.push_back({o, o, 0});   // mover el click entero
             s.fixes.push_back({0, o, 0});   // hold mas largo o corto
             s.fixes.push_back({o, 0, 0});
         }
-    s.fixes.push_back({0, 0, 2});
-    s.fixes.push_back({0, 0, 1});
+    if (!s.fixing) { // micro-click o sacarlo: solo al reparar tras editar, nunca para una macro
+        s.fixes.push_back({0, 0, 2});
+        s.fixes.push_back({0, 0, 1});
+    }
     s.fix = 0;
     s.phase = 3;
 }
@@ -405,6 +429,10 @@ static void repairStep(bool survived) {
             return;
         }
         s.broken = in[s.culprit].time; // sin solucion
+        if (s.fixing) {
+            if (!truncateAt(s.goal - 12)) s.phase = -1;
+            return;
+        }
     } else if (f.kind == 1) {
         if (release < in.size()) in.erase(in.begin() + release);
         in.erase(in.begin() + s.culprit);
@@ -419,7 +447,7 @@ static void repairStep(bool survived) {
             s.index = 0;
         }
     }
-    s.phase = survived && ++s.repairs < 20 ? 4 : 0;
+    s.phase = survived && ++s.repairs < (s.fixing ? 200 : 20) ? 4 : 0;
     if (s.phase == 0 && !prepare()) s.phase = -1;
 }
 
@@ -441,10 +469,16 @@ static void checkStep(bool died) {
         } else if (next < in.size() && in[next].time - s.deathTick < 120) s.other = next;
         if (found < in.size()) {
             s.culprit = found;
-            s.goal = s.deathTick + static_cast<int>(Mod::get()->getSettingValue<int64_t>("survive-frames"));
+            s.goal = s.deathTick + (s.fixing ? 12 : static_cast<int>(Mod::get()->getSettingValue<int64_t>("survive-frames")));
             startRepair();
             return;
         }
+    }
+    if (s.fixing) {
+        if (died) { if (!truncateAt(s.deathTick)) s.phase = -1; return; }
+        s.fixing = false;
+        s.index = 0;
+        notify(fmt::format("Macro fixed: {} clicks moved", s.moved.size()));
     }
     s.phase = 0;
     if (!prepare()) s.phase = -1;
@@ -486,7 +520,7 @@ static Run const& bestRun(GJBaseGameLayer* layer) {
 static bool canStart(GJBaseGameLayer* layer) {
     if (!layer) { notify("Open a level or the editor"); return false; }
     auto pl = PlayLayer::get();
-    if (pl && pl->m_isPracticeMode) { notify("Leave practice mode"); return false; }
+    if (pl && pl->m_isPracticeMode) { notify("Leave practice mode first: your practice run is kept"); return false; }
     state().macro = bestRun(layer);
     if (state().macro.inputs.empty()) { notify("No run yet: play once or pick a macro"); return false; }
     return true;
@@ -515,11 +549,14 @@ void toggleAnalysis() {
     auto layer = activeLayer();
     if (!canStart(layer)) return;
     save(layer->m_level, s.macro);
-    auto sub = Mod::get()->getSettingValue<std::string>("subframe");
-    s.div = sub == "1/2" ? 2 : sub == "1/4" ? 4 : sub == "1/8" ? 8 : sub == "1/16" ? 16 : 1;
+    s.baseDiv = subDivision();
+    s.div = 1;
+    s.fixing = false;
     // si se cancela, vuelve el analisis que ya estaba
     s.backup = s.temporary ? std::vector<Result>{} : s.results;
     s.restore = !s.backup.empty();
+    s.perClick = 0;
+    s.clickAt = std::chrono::steady_clock::now();
     s.adapt = 0;
     s.temporary = s.wantTemporary;
     s.wantTemporary = false;
@@ -544,7 +581,7 @@ void toggleAnalysis() {
     fastClear();
     if (needReference()) s.phase = 5;
     s.autoReplay = !inEditor() && Mod::get()->getSettingValue<bool>("auto-replay");
-    if (s.macro.imported) {
+    if (s.macro.imported || s.macro.stitched) {
         s.phase = 6;
         s.align = 0;
         s.bestTick = -1;
@@ -584,16 +621,14 @@ void stepBusy(GJBaseGameLayer* layer) {
         }
         if (s.deathTick > s.bestTick) { s.bestTick = s.deathTick; s.bestOffset = ALIGN[s.align]; }
         if (++s.align < static_cast<int>(std::size(ALIGN))) return launch();
-        // it always dies: keep the part that works
         shiftMacro(s.macro.inputs, s.bestOffset);
-        int percent = s.macro.end > 0 ? s.bestTick * 100 / s.macro.end : 0;
-        std::erase_if(s.macro.inputs, [&](Input const& in) { return in.time >= s.bestTick; });
-        s.macro.end = s.end = s.bestTick;
-        s.macro.completed = false;
-        s.index = 0;
-        if (s.macro.inputs.empty() || !prepare()) return stopBusy("The macro dies right at the start: wrong level or physics");
-        notify(fmt::format("The macro dies about {}% of the way. Only that part is measured", percent));
-        afterAlign();
+        if (Mod::get()->getSettingValue<bool>("fix-macros")) { // mover clicks sueltos
+            s.fixing = true;
+            s.repairs = 0;
+            s.phase = 4;
+            return launch();
+        }
+        if (!truncateAt(s.bestTick)) return stopBusy("The macro dies right at the start: wrong level or physics");
         return launch();
     }
     if (s.phase == 5) { // termino la pasada de referencia
@@ -626,6 +661,11 @@ void stepBusy(GJBaseGameLayer* layer) {
         s.results.back().extra = !died;
         more = startRoute();
     } else if (s.search->report(!died); !s.search->done) {
+        more = true;
+    } else if (s.phase == 0 && s.div < s.baseDiv && !s.search->desync &&
+               s.search->count() <= Mod::get()->getSettingValue<double>("cbf-up-to") * s.div) {
+        s.div = s.baseDiv; // ventana chica: se vuelve a medir con decimales
+        makeSearch(s.index);
         more = true;
     } else if (s.phase == 2) {
         s.counts.push_back(s.search->desync ? 0 : std::min(s.search->count(), s.search->cap));
@@ -677,7 +717,12 @@ void stepBusy(GJBaseGameLayer* layer) {
         }
     }
     if (!more) {
+        s.div = 1;
         ++s.index;
+        auto now = std::chrono::steady_clock::now();
+        double took = std::chrono::duration<double>(now - s.clickAt).count();
+        s.clickAt = now;
+        s.perClick = s.perClick > 0 ? s.perClick * 0.85 + took * 0.15 : took;
         if (!prepare()) return finish(layer);
     }
     if (baseline && more && s.phase == 0) fastPromote(); // comprueba el checkpoint nuevo antes de usarlo
@@ -746,7 +791,7 @@ static void finish(GJBaseGameLayer* layer) {
             if (!s.temporary) (void) utils::file::writeString(utf(saveDir() /
                 fmt::format("resultados-{}.csv", fileKey(layer->m_level))), csv);
             saveResults(layer->m_level);
-            if (s.macro.imported) { s.last = s.macro; save(layer->m_level, s.last); }
+            if (s.macro.imported || s.macro.stitched) { s.last = s.macro; save(layer->m_level, s.last); }
     bool replay = s.autoReplay && !s.canRepair;
     s.autoReplay = false;
     stopBusy("Analysis finished");
@@ -763,6 +808,9 @@ void reanalyze() {
     if (first == s.results.size()) return notify("Nothing is outdated");
     if (!canStart(layer)) return;
     s.old = s.results;
+    s.baseDiv = subDivision();
+    s.div = 1;
+    s.fixing = false;
     s.targets.clear();
     for (auto const& r : s.results) if (r.stale) s.targets.push_back(r.time);
     std::erase_if(s.results, [](Result const& r) { return r.stale; });
@@ -841,9 +889,12 @@ void updatePrecision() {
     for (auto const& r : s.results)
         if (r.valid() && r.window > 0) list.push_back({r.time / 240.0, r.window});
     auto mod = Mod::get();
-    s.lstar = precision(list, {mod->getSettingValue<double>("respawn"),
+    Model model{mod->getSettingValue<double>("respawn"),
         mod->getSettingValue<double>("target-hours") * 3600.0,
-        mod->getSettingValue<double>("nerve"), mod->getSettingValue<double>("fatigue")});
+        mod->getSettingValue<double>("nerve"), mod->getSettingValue<double>("fatigue")};
+    s.lstar = precision(list, model);
+    model.linked = true;
+    s.linked = precision(list, model);
 }
 
 
@@ -860,6 +911,7 @@ void save(GJGameLevel* level, Run const& run) {
     root["end"] = run.end;
     root["completed"] = run.completed;
     root["imported"] = run.imported;
+    root["stitched"] = run.stitched;
     root["inputs"] = std::move(list);
     (void) utils::file::writeString(utf(macroPath(level)), root.dump(matjson::NO_INDENTATION));
 }
@@ -872,6 +924,7 @@ Run load(GJGameLevel* level) {
     run.end = static_cast<int>(root["end"].asInt().unwrapOr(0));
     run.completed = root["completed"].asBool().unwrapOr(false);
     run.imported = root["imported"].asBool().unwrapOr(false);
+    run.stitched = root["stitched"].asBool().unwrapOr(false);
     bool held[2][4] = {};
     for (auto const& o : root["inputs"]) {
         int button = static_cast<int>(o["b"].asInt().unwrapOr(1));
@@ -898,12 +951,11 @@ std::string overlayText() {
         return std::chrono::steady_clock::now() - s.feedbackAt < std::chrono::seconds(3) ? s.feedback : std::string();
     if (s.phase == 6) return "Matching the macro to the level...\nF6 cancels";
     if (s.phase == 5) return "Preparing: one full run first\nF6 cancels";
-    if (s.phase >= 3) return "Fixing the clicks that now die...\nF6 cancels";
+    if (s.phase >= 3) return s.fixing ? fmt::format("Fixing the macro: {} clicks moved\nF6 cancels", s.moved.size()) : "Fixing the clicks that now die...\nF6 cancels";
     if (!s.search) return "";
-    double done = std::chrono::duration<double>(std::chrono::steady_clock::now() - s.started).count();
     if (!s.targets.empty()) return "Measuring only the changed click\nF6 cancels";
     size_t total = s.macro.inputs.size(), at = s.index;
-    int left = at ? static_cast<int>(done / at * (total - at)) : -1;
+    int left = s.perClick > 0 ? static_cast<int>(s.perClick * (total - at)) : -1;
     return fmt::format("Analyzing click {} of {}\n{}  -  F6 cancels", at + 1, total,
         left < 0 ? std::string("Estimating time") : left >= 60 ? fmt::format("About {}m {}s left", left / 60, left % 60)
                                                               : fmt::format("About {}s left", left));
@@ -911,7 +963,7 @@ std::string overlayText() {
 
 float progress() {
     auto& s = state();
-    if (s.mode != Mode::Analyze || s.phase != 0 || s.macro.inputs.empty() || !s.targets.empty()) return 0;
+    if (s.mode != Mode::Analyze || s.phase == 5 || s.phase == 6 || s.macro.inputs.empty() || !s.targets.empty()) return 0;
     return static_cast<float>(s.index) / s.macro.inputs.size();
 }
 

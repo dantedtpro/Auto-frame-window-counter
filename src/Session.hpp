@@ -28,6 +28,7 @@ struct Run {
     int end = 0;              // ultimo frame alcanzado
     bool completed = false;
     bool imported = false;    // macro de otro bot: tus intentos no la pisan
+    bool stitched = false;    // armado con tramos de practica
 };
 
 struct Result {
@@ -106,6 +107,13 @@ struct State {
     std::vector<Result> backup;  // analisis anterior, por si se cancela
     bool restore = false;
     std::chrono::steady_clock::time_point feedbackAt;
+    int baseDiv = 1;             // decimales pedidos; div es el de la prueba actual
+    bool fixing = false;         // corrigiendo una macro desincronizada
+    struct Saved { int tick; std::vector<Input> inputs; };
+    std::map<CheckpointObject*, Saved> practice; // tramos grabados en practica
+    double linked = 0;           // L* encadenada
+    double perClick = 0;         // segundos por click (para el tiempo restante)
+    std::chrono::steady_clock::time_point clickAt;
     int adapt = 0;               // reintentos moviendo el siguiente press
     bool converged = false;      // la prueba volvio al recorrido original
     double settle = 0;

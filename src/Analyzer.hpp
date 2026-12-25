@@ -20,7 +20,7 @@ struct Search {
 
     int side = 0, dir = -1, step = 1, good = 0, bad = 0;
     bool bisect = false;
-    int scan = 0;
+    int misses = 0;
 
     Search(int lo, int hi, int cap, Precision mode) : lo(lo), hi(hi), cap(cap), mode(mode) {}
 
@@ -33,13 +33,13 @@ struct Search {
         if (count() > cap) { capped = done = true; return; }
         if (!started) {
             started = true;
-            if (mode == Precision::Max) { scan = std::max(lo, -cap); nextScan(); }
-            else startSide();
+            startSide();
             return;
         }
-        if (mode == Precision::Max) return nextScan();
-        if (mode == Precision::Normal) {
-            if (survived) probe(offset + dir); else nextSide();
+        // Normal corta en el primer fallo; Max sigue hasta 3 seguidos (ventanas partidas)
+        if (mode != Precision::Fast) {
+            misses = survived ? 0 : misses + 1;
+            if (misses < (mode == Precision::Max ? 3 : 1)) probe(offset + dir); else nextSide();
             return;
         }
         // Fast: duplicar el salto hasta fallar y despues biseccion
@@ -68,21 +68,15 @@ private:
     }
     void startSide() {
         dir = side == 0 ? -1 : 1;
-        step = 1; good = 0; bisect = false;
+        step = 1; good = 0; bisect = false; misses = 0;
         probe(dir);
     }
     void nextSide() {
         if (done) return;
-        if (++side > 1) done = true; else startSide();
-    }
-    void nextScan() {
-        if (scan == 0) ++scan;
-        if (scan > std::min(hi, cap)) {
+        if (++side > 1) {
             done = true;
             if (!ok.empty()) split = *ok.rbegin() - *ok.begin() + 1 != count();
-            return;
-        }
-        offset = scan++;
+        } else startSide();
     }
 };
 

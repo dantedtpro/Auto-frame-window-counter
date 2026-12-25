@@ -163,13 +163,34 @@ class $modify(PlayLayer) {
         auto& s = afw::state();
         auto it = s.checkpoints.find(object);
         if (it != s.checkpoints.end()) s.tick = s.from = it->second; // el timing sigue alineado en practica
+        if (afw::busy()) return;
+        // el run sigue desde los clicks que habia al poner el checkpoint
+        auto saved = s.practice.find(object);
         s.cur = {};
-        s.partial = true;
+        s.partial = saved == s.practice.end() || !Mod::get()->getSettingValue<bool>("record-practice");
+        if (!s.partial) {
+            s.cur.inputs = saved->second.inputs;
+            s.cur.stitched = true;
+            for (auto const& in : s.cur.inputs)
+                if (in.button >= 1 && in.button <= 3) s.held[in.p1 ? 0 : 1][in.button] = in.down;
+        }
     }
 
     void storeCheckpoint(CheckpointObject* checkpoint) {
-        afw::state().checkpoints[checkpoint] = afw::state().tick;
+        auto& s = afw::state();
+        s.checkpoints[checkpoint] = s.tick;
+        if (!s.partial && !afw::busy()) s.practice[checkpoint] = {s.tick, s.cur.inputs};
         PlayLayer::storeCheckpoint(checkpoint);
+    }
+
+    // analizando no se dibuja el nivel: se saltea ese trabajo
+    void updateVisibility(float dt) {
+        if (afw::state().mode == afw::Mode::Analyze && afw::state().hidden) return;
+        PlayLayer::updateVisibility(dt);
+    }
+
+    void updateProgressbar() {
+        if (afw::state().mode != afw::Mode::Analyze) PlayLayer::updateProgressbar();
     }
 
     void startMusic() {

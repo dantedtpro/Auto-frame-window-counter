@@ -123,8 +123,15 @@ class MenuPopup : public Popup {
             if (hardest == 0 || r.window < hardest) hardest = r.window;
         }
         bool done = state().lstar > 0;
-        label("Level precision", {CX, 236.f}, 0.35f, {170, 200, 255});
-        label(done ? fmt::format("{:.2f}", state().lstar) : "Not analyzed", {CX, 212.f}, 0.85f);
+        for (int i = 0; i < 2; ++i) {
+            float x = i ? 364.f : 196.f;
+            auto card = CCLayerColor::create({0, 0, 0, 110}, 158.f, 46.f);
+            card->setPosition({x - 79.f, 200.f});
+            m_page->addChild(card, -1);
+            label(i ? "Linked L*" : "L*", {x, 236.f}, 0.35f, {170, 200, 255}, 150.f);
+            label(done ? fmt::format("{:.2f}", i ? state().linked : state().lstar) : "-", {x, 214.f}, 0.75f,
+                i ? ccColor3B{130, 235, 160} : ccColor3B{255, 220, 110}, 150.f);
+        }
         label(done ? fmt::format("{} clicks  |  hardest {:.3g}f  |  {} frame perfects", valid, hardest, perfects)
                    : "Play the level once, or pick a file in Macros", {CX, 188.f}, 0.35f);
         float step = 324.f / tiers();

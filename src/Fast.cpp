@@ -1,4 +1,5 @@
 #include "Session.hpp"
+#include "ExactState.hpp"
 
 using namespace geode::prelude;
 
@@ -9,13 +10,16 @@ struct Fast {
     struct Snap { CCPoint p1, p2; double v1 = 0, v2 = 0; bool u1 = false, u2 = false, set = false; };
     std::vector<Snap> ref;             // estado del jugador por frame, pasada completa
     int same = 0;
+    Ref<CheckpointObject> prev;        // si el nuevo no repite igual, se vuelve a este
+    int prevTick = 0;
+    tc::PlayerState state[2], pendingState[2], prevState[2];
     Ref<CheckpointObject> cp, pending;
     int cpTick = 0, pendingTick = 0;
     bool checking = false, bad = false;
 } f;
 
 bool enabled() {
-    return PlayLayer::get() && Mod::get()->getSettingValue<bool>("checkpoint-start");
+    return PlayLayer::get() && Mod::get()->getSettingValue<bool>("checkpoints");
 }
 
 // frame donde conviene guardar: antes del rango de prueba y sin botones apretados
@@ -60,7 +64,7 @@ void fastTick() {
             std::abs(now.v1 - r.v1) < 0.001 && std::abs(now.v2 - r.v2) < 0.001 && now.u1 == r.u1 && now.u2 == r.u2;
     }
     if (f.checking) { if (!match) f.bad = true; return; }
-    if (s.phase > 2 || !Mod::get()->getSettingValue<bool>("skip-repeat") || s.tick <= s.settle + 2) { f.same = 0; return; }
+    if (s.phase > 2 || !Mod::get()->getSettingValue<bool>("rejoin") || s.tick <= s.settle + 2) { f.same = 0; return; }
     f.same = match ? f.same + 1 : 0;
     if (f.same >= 12) s.converged = true;
 }
@@ -75,6 +79,8 @@ void fastStep() {
         if (t > f.cpTick + 60 && s.tick >= t) {
             f.pending = pl->createCheckpoint();
             f.pendingTick = s.tick;
+            f.pendingState[0] = tc::PlayerState::of(pl->m_player1);
+            f.pendingState[1] = tc::PlayerState::of(pl->m_player2);
         }
     }
 }
@@ -82,6 +88,9 @@ void fastStep() {
 // el nuevo checkpoint pasa a ser el actual, pero primero se comprueba
 bool fastPromote() {
     if (!f.pending) return false;
+    f.prev = f.cp;
+    f.prevTick = f.cpTick;
+    for (int i = 0; i < 2; ++i) { f.prevState[i] = f.state[i]; f.state[i] = f.pendingState[i]; }
     f.cp = f.pending;
     f.cpTick = f.pendingTick;
     f.pending = nullptr;
@@ -94,7 +103,12 @@ bool fastPromote() {
 void fastVerify(bool died) {
     f.checking = false;
     bool ok = !died && !f.bad;
-    if (!ok) f.cp = nullptr; // vuelve a empezar desde el inicio
+    if (!ok) { // queda el anterior; se intenta otro checkpoint mas adelante
+        f.cp = f.prev;
+        for (int i = 0; i < 2; ++i) f.state[i] = f.prevState[i];
+        int failed = f.cpTick;
+        f.cpTick = f.cp ? f.prevTick : failed;
+    } // vuelve a empezar desde el inicio
 }
 
 // reinicia desde el checkpoint si hay uno valido
@@ -111,6 +125,8 @@ void fastRestart() {
     restart();
     if (use) {
         pl->m_checkpointArray->removeAllObjects();
+        if (f.state[0].sameMode(pl->m_player1)) f.state[0].applyTo(pl->m_player1);
+        if (f.state[1].sameMode(pl->m_player2)) f.state[1].applyTo(pl->m_player2);
         s.tick = f.cpTick;
         s.next = 0;
         while (s.next < s.queue.size() && static_cast<int>(s.queue[s.next].time) <= f.cpTick) ++s.next;

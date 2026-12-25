@@ -5,7 +5,7 @@
   },
   "id": "dantedtpro.auto-frame-window",
   "name": "Auto Frame Window Counter",
-  "version": "v1.7.0",
+  "version": "v1.9.0",
   "developer": "dantedtpro",
   "description": "Measures frame windows by replaying your run or a macro. For practice and analysis only.",
   "settings": {
@@ -15,7 +15,7 @@
     },
     "precision": {
       "name": "Precision",
-      "description": "How each window is searched. Fast jumps to the edges and assumes the window has no gaps. Normal checks every step outward from your click. Max checks the whole range and finds split windows, but is the slowest.",
+      "description": "How each window is searched. Fast jumps to the edges and assumes the window has no gaps. Normal checks every step outward from your click. Max keeps looking past a failure to find split windows, and is the slowest.",
       "type": "string",
       "default": "Normal",
       "one-of": [
@@ -36,6 +36,26 @@
         "1/8",
         "1/16"
       ]
+    },
+    "cbf-up-to": {
+      "name": "CBF decimals up to (frames)",
+      "description": "With CBF decimals on, only windows of this size or smaller are measured again in fractions. Bigger windows stay in whole frames, which is much faster.",
+      "type": "float",
+      "default": 2,
+      "min": 1,
+      "max": 20
+    },
+    "fix-macros": {
+      "name": "Fix desynced macros",
+      "description": "If a macro or practice run dies on replay, moves single clicks by fractions of a frame until it passes, then measures it.",
+      "type": "bool",
+      "default": true
+    },
+    "record-practice": {
+      "name": "Count practice runs",
+      "description": "Joins your practice attempts from checkpoint to checkpoint into one run that can be analyzed.",
+      "type": "bool",
+      "default": true
     },
     "max-window": {
       "name": "Max window (frames)",
@@ -85,11 +105,11 @@
       "type": "bool",
       "default": true
     },
-    "checkpoint-start": {
+    "checkpoints": {
       "name": "Fast start",
-      "description": "May be less exact. Play mode only. Starts each attempt from a checkpoint just before the click and checks that it matches a full run. Turn off on trigger-heavy levels if results look wrong.",
+      "description": "Play mode only. Starts each attempt from a checkpoint just before the click, checking that it repeats exactly. Far faster on long levels.",
       "type": "bool",
-      "default": false
+      "default": true
     },
     "hide-level": {
       "name": "Hide level while analyzing",
@@ -119,11 +139,11 @@
       "min": 0,
       "max": 12
     },
-    "skip-repeat": {
+    "rejoin": {
       "name": "Skip repeated gameplay",
-      "description": "Ends an attempt as soon as the player is exactly back on the original path, since the rest will play out the same. Much faster.",
+      "description": "Ends an attempt as soon as the player is exactly back on the original path. Much faster.",
       "type": "bool",
-      "default": false
+      "default": true
     },
     "find-extra": {
       "name": "Find unneeded clicks",
