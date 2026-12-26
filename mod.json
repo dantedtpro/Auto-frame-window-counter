@@ -5,7 +5,7 @@
   },
   "id": "dantedtpro.auto-frame-window",
   "name": "Auto Frame Window Counter",
-  "version": "v1.9.0",
+  "version": "v1.13.0",
   "developer": "dantedtpro",
   "description": "Measures frame windows by replaying your run or a macro. For practice and analysis only.",
   "settings": {
@@ -81,6 +81,12 @@
       "min": 0,
       "max": 240
     },
+    "flex-flight": {
+      "name": "Flexible ship windows",
+      "description": "In ship, wave and swing, a moved click also counts if moving its release with it (same hold time) or the next click too lets you survive.",
+      "type": "bool",
+      "default": true
+    },
     "adapt-next": {
       "name": "Re-time next click",
       "description": "If a moved click only dies after the next one, tries the next click up to 2 frames earlier or later, like a player would. Outside ship, wave and swing.",
@@ -93,17 +99,16 @@
       "type": "bool",
       "default": true
     },
-    "measure-releases": {
+    "release-mode": {
       "name": "Measure releases",
-      "description": "Also measures and shows the window for letting go of the button. Useful for ship and wave.",
-      "type": "bool",
-      "default": false
-    },
-    "skip-tap-releases": {
-      "name": "Skip tap releases",
-      "description": "Skips releases in cube, ball, UFO and spider, where letting go rarely matters. Makes analysis much faster.",
-      "type": "bool",
-      "default": true
+      "description": "Which releases get a window. Ship, wave, robot is where letting go matters.",
+      "type": "string",
+      "default": "Ship, wave, robot",
+      "one-of": [
+        "Off",
+        "Ship, wave, robot",
+        "All"
+      ]
     },
     "checkpoints": {
       "name": "Fast start",
@@ -124,6 +129,18 @@
       "default": 150,
       "min": 5,
       "max": 500
+    },
+    "done-sound": {
+      "name": "Sound when finished",
+      "description": "Plays a sound when an analysis ends.",
+      "type": "bool",
+      "default": true
+    },
+    "projections-in-replay": {
+      "name": "Projections in replay",
+      "description": "The replay (and the video) ends with a title card and a second run on a plain layout showing the safe path.",
+      "type": "bool",
+      "default": true
     },
     "auto-replay": {
       "name": "Replay when finished",
@@ -309,12 +326,6 @@
       "min": 30,
       "max": 480
     },
-    "feedback": {
-      "name": "Your timing",
-      "description": "Tells you if your click was early or late compared with the measured window.",
-      "type": "bool",
-      "default": true
-    },
     "window-sound": {
       "name": "Window sound",
       "description": "Plays a sound when each frame window appears. Each size has its own sound.",
@@ -331,7 +342,7 @@
     },
     "death-report": {
       "name": "Death reason",
-      "description": "When you die, says how far outside the window you were or which click you missed.",
+      "description": "Only when you die: how far off the failing click was. In ship, wave and swing it stays quiet unless your clicks match the macro pattern.",
       "type": "bool",
       "default": true
     },

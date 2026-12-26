@@ -7,6 +7,7 @@
 #include "Notes.hpp"
 #include "Report.hpp"
 #include <map>
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <cmath>
@@ -21,6 +22,7 @@ struct Input {
     float x = 0, y = 0;       // posicion del jugador
     bool hold = false;        // ship/wave/robot/swing: el release importa (en releases)
     bool fly = false;         // ship/wave/swing: se maniobra todo el tiempo
+    int mode = 0;             // 0 cubo, 1 ship, 2 ball, 3 ufo, 4 wave, 5 robot, 6 spider, 7 swing
 };
 
 struct Run {
@@ -41,7 +43,9 @@ struct Result {
     double shift = 0, delta = 0; // reparacion: corrimiento y cambio de ancho
     double chainLo = -1, chainHi = -1; // ventana del siguiente segun donde hagas este
     std::string note;         // aclaracion para el HUD
-    bool hit = false;         // lo clickeaste en este intento
+    bool hit = false;
+    bool fine = false;        // medido con decimales
+    int mode = 0;         // lo clickeaste en este intento
     bool valid() const { return tag != "desync" && tag != "?"; }
 };
 
@@ -115,6 +119,14 @@ struct State {
     double perClick = 0;         // segundos por click (para el tiempo restante)
     std::chrono::steady_clock::time_point clickAt;
     int adapt = 0;               // reintentos moviendo el siguiente press
+    struct Slice { float x = 0, min = 0, lo = 0, hi = 0, max = 0; };
+    std::vector<Slice> proj;                        // camino seguro por frame
+    std::vector<std::vector<float>> samples;
+    std::vector<std::pair<int, float>> trial;
+    std::vector<cocos2d::CCPoint> refPos;
+    std::array<float, 512> mine{};                  // tus ultimas alturas
+    bool projection = false, wantProjection = false;
+    bool markersBuilt = false, idle = false;
     bool converged = false;      // la prueba volvio al recorrido original
     double settle = 0;
     StartPosObject* startPos = nullptr;
@@ -156,10 +168,20 @@ void reanalyze();
 void watchLevel();
 void toggleEditorWindows();
 void quickAnalysis();
+void projClear();
+void projTick(GJBaseGameLayer* layer);
+void projEnd(bool survived);
+void projBuild(GJGameLevel* level);
+void projLoad(GJGameLevel* level);
+std::string corridorReport();
+void projFrame(GJBaseGameLayer* layer);
+void projRemove(GJBaseGameLayer* layer);
+void projectionReplay();
+void showProjectionCard(GJBaseGameLayer* layer);
 void restoreMacro();
 std::vector<Obj> snapshot(GJBaseGameLayer* layer);
 uint64_t levelHash(std::vector<Obj> const& list);
-void deathReport();
+void deathReport(bool died);
 std::vector<Click> clickList();
 void exportReport();
 void scanMacros(geode::Function<void(std::vector<FoundMacro>)> done);

@@ -8,10 +8,11 @@ namespace afw {
 std::vector<Obj> snapshot(GJBaseGameLayer* layer) {
     std::vector<Obj> out;
     for (auto o : CCArrayExt<GameObject*>(layer->m_objects)) {
-        auto key = fmt::format("{},{:.2f},{:.2f},{:.2f},{:.3f},{:.3f},{}{}", o->m_objectID, o->getPositionX(),
-            o->getPositionY(), o->getRotation(), o->getScaleX(), o->getScaleY(),
-            static_cast<int>(o->isFlipX()), static_cast<int>(o->isFlipY()));
-        out.push_back({std::hash<std::string>{}(key), o->getPositionX(), o->m_objectID});
+        uint64_t key = 1469598103934665603ull;
+        for (float v : {static_cast<float>(o->m_objectID), o->getPositionX(), o->getPositionY(), o->getRotation(),
+                        o->getScaleX(), o->getScaleY(), static_cast<float>(o->isFlipX() + 2 * o->isFlipY())})
+            key = (key ^ static_cast<uint64_t>(static_cast<int64_t>(v * 100.f))) * 1099511628211ull;
+        out.push_back({key, o->getPositionX(), o->m_objectID});
     }
     std::sort(out.begin(), out.end());
     return out;

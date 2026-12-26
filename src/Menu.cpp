@@ -74,9 +74,9 @@ class MenuPopup : public Popup {
 
     void drawTabs() {
         m_tabs->removeAllChildren();
-        char const* names[] = {"Home", "Macros", "Clicks", "Heatmap", "Train", "Options", "Bands"};
-        for (int i = 0; i < 7; ++i)
-            button(m_tabs, names[i], {58.f, 232.f - i * 34.f}, 92.f, [this, i] { s_tab = i; later(); },
+        char const* names[] = {"Home", "Macros", "Clicks", "Heatmap", "Train", "Options", "Bands", "Modes"};
+        for (int i = 0; i < 8; ++i)
+            button(m_tabs, names[i], {58.f, 230.f - i * 30.f}, 92.f, [this, i] { s_tab = i; later(); },
                 i == s_tab ? "GJ_button_02.png" : "GJ_button_04.png");
     }
 
@@ -99,6 +99,7 @@ class MenuPopup : public Popup {
             case 4: train(); break;
             case 5: options(); break;
             case 6: bandsPage(); break;
+            case 7: modes(); break;
             default: home();
         }
     }
@@ -150,8 +151,9 @@ class MenuPopup : public Popup {
         button(m_menu, "Report", {170.f, 62.f}, 100.f, [] { exportReport(); }, "GJ_button_04.png");
         button(m_menu, "Recalculate", {280.f, 62.f}, 100.f, [this] { run(reanalyze); }, "GJ_button_04.png");
         button(m_menu, "Undo repair", {390.f, 62.f}, 100.f, [] { restoreMacro(); }, "GJ_button_04.png");
-        button(m_menu, "Quick check", {220.f, 30.f}, 100.f, [this] { run(quickAnalysis); });
-        button(m_menu, "All settings", {350.f, 30.f}, 100.f, [] { openSettingsPopup(Mod::get()); }, "GJ_button_05.png");
+        button(m_menu, "Quick check", {170.f, 30.f}, 100.f, [this] { run(quickAnalysis); });
+        button(m_menu, "Projections", {280.f, 30.f}, 100.f, [this] { run(projectionReplay); });
+        button(m_menu, "All settings", {390.f, 30.f}, 100.f, [] { openSettingsPopup(Mod::get()); }, "GJ_button_05.png");
     }
 
     void refreshMacros() {
@@ -270,7 +272,7 @@ class MenuPopup : public Popup {
                 ? fmt::format("next {:.3g}-{:.3g}f", r.chainLo, r.chainHi) : "";
             std::string cells[] = {fmt::format("{:.1f}%", state().end > 0 ? r.time * 100.0 / state().end : 0.0),
                 std::string(r.down ? "press" : "release") + (r.p1 ? "" : " P2"),
-                fmt::format("{:.3g}{}f", r.window, r.tag), fmt::format("{:.3g}", r.early),
+                (r.fine ? fmt::format("{:.2f}", r.window) : fmt::format("{:.3g}", r.window)) + r.tag + "f", fmt::format("{:.3g}", r.early),
                 fmt::format("{:.3g}", r.late), note};
             for (int c = 0; c < 6; ++c) label(cells[c], {x[c], y}, 0.3f, color, c == 5 ? 70.f : 48.f);
         }
@@ -336,6 +338,35 @@ class MenuPopup : public Popup {
                 state().end > 0 ? r.time * 100 / state().end : 0.0, rows[i].chance * 100, tip),
                 {CX, 145.f - i * 24.f}, 0.33f, tierColor(tierOf(r.window)));
         }
+    }
+
+    // dificultad por modo de juego
+    void modes() {
+        char const* names[] = {"Cube", "Ship", "Ball", "UFO", "Wave", "Robot", "Spider", "Swing"};
+        struct Sum { int count = 0, perfect = 0; double total = 0, min = 1e9; } sum[8];
+        double limit = Mod::get()->getSettingValue<double>("perfect");
+        for (auto const& r : state().results) {
+            if (!r.valid() || r.mode < 0 || r.mode > 7) continue;
+            auto& m = sum[r.mode];
+            ++m.count;
+            m.total += r.window;
+            m.min = std::min(m.min, r.window);
+            if (r.window <= limit) ++m.perfect;
+        }
+        float const x[] = {145.f, 205.f, 270.f, 340.f, 410.f};
+        char const* head[] = {"Mode", "Clicks", "Average", "Hardest", "Perfects"};
+        for (int c = 0; c < 5; ++c) label(head[c], {x[c], 232.f}, 0.33f, {255, 210, 90}, 60.f);
+        int row = 0;
+        for (int i = 0; i < 8; ++i) {
+            auto const& m = sum[i];
+            if (!m.count) continue;
+            float y = 208.f - row++ * 22.f;
+            auto color = tierColor(tierOf(m.total / m.count));
+            std::string cells[] = {names[i], std::to_string(m.count), fmt::format("{:.2f}f", m.total / m.count),
+                fmt::format("{:.3g}f", m.min), std::to_string(m.perfect)};
+            for (int c = 0; c < 5; ++c) label(cells[c], {x[c], y}, 0.38f, color, 58.f);
+        }
+        if (!row) label("Analyze the level first", {CX, 135.f}, 0.45f);
     }
 
     void changed() { saveBands(); state().markersDirty = true; later(); }

@@ -24,7 +24,7 @@ class $modify(GJBaseGameLayer) {
     void update(float dt) {
         auto& intro = afw::state().introLeft;
         if (intro > 0 && afw::activeLayer() == this) {
-            intro -= dt;
+            intro -= afw::recording() ? 1.f / afw::videoFps() : dt; // en video cuenta por cuadro grabado
         } else if (!afw::busy() || afw::activeLayer() != this) {
             GJBaseGameLayer::update(dt);
         } else {
@@ -58,6 +58,7 @@ class $modify(GJBaseGameLayer) {
             if (s.accum > 0) s.fullStep = s.accum;
             s.accum = 0;
             ++s.tick;
+            afw::projTick(this);
             if (afw::busy()) { afw::fastTick(); afw::inject(this); }
         }
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
@@ -85,8 +86,8 @@ class $modify(PlayerObject) {
         if (mine) {
             if (afw::busy()) markDeath();
             else {
+                if (!afw::state().dead) afw::deathReport(true); // antes de cerrar el intento
                 afw::closeAttempt(false);
-                if (!afw::state().dead) afw::deathReport();
                 afw::state().dead = true;
             }
         }
@@ -143,15 +144,16 @@ class $modify(PlayLayer) {
         }
         PlayLayer::destroyPlayer(player, object);
         if (!afw::busy() && m_player1 && m_player1->m_isDead) {
-            afw::closeAttempt(false);
             auto& s = afw::state();
+            if (!s.dead) afw::deathReport(true); // antes de cerrar el intento
+            afw::closeAttempt(false);
             s.dead = true; // ignora clicks hasta reiniciar
-            afw::deathReport();
         }
     }
 
     void levelComplete() {
         if (afw::busy()) { afw::state().completed = true; return; }
+        afw::deathReport(false); // solo suma a las estadisticas
         afw::closeAttempt(true);
         afw::state().dead = true;
         afw::save(m_level, afw::state().last);
@@ -179,7 +181,10 @@ class $modify(PlayLayer) {
     void storeCheckpoint(CheckpointObject* checkpoint) {
         auto& s = afw::state();
         s.checkpoints[checkpoint] = s.tick;
-        if (!s.partial && !afw::busy()) s.practice[checkpoint] = {s.tick, s.cur.inputs};
+        if (!afw::busy()) {
+            if (s.partial) s.practice.erase(checkpoint);
+            else s.practice[checkpoint] = {s.tick, s.cur.inputs};
+        }
         PlayLayer::storeCheckpoint(checkpoint);
     }
 
@@ -211,7 +216,7 @@ class $modify(AFWEditor, LevelEditorLayer) {
         afw::state() = afw::State{};
         if (!LevelEditorLayer::init(level, noUI)) return false;
         afw::loadResults(level);
-        this->schedule(schedule_selector(AFWEditor::watch), 0.2f);
+        this->schedule(schedule_selector(AFWEditor::watch), 0.5f);
         return true;
     }
 

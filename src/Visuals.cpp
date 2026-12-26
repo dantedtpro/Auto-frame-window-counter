@@ -20,7 +20,7 @@ template <class T> static T setting(char const* key) { return Mod::get()->getSet
 static bool passed(Result const& r) { return r.time <= state().tick; }
 
 static bool listed(Result const& r) {
-    if (!r.valid() || (!r.down && !setting<bool>("measure-releases"))) return false;
+    if (!r.valid()) return false; // los releases solo estan si se midieron
     int t = tierOf(r.window);
     return t >= 0 && t < 12 && bands()[t].on;
 }
@@ -48,6 +48,19 @@ static std::pair<double, double> prefixPrecision() {
     return {s.lstar > 0 ? std::min(100.0, value * 100 / s.lstar) : 0, value};
 }
 
+static CCLabelBMFont* deathLabel(CCNode* parent) {
+    auto death = static_cast<CCLabelBMFont*>(parent->getChildByID("death"_spr));
+    if (!death) {
+        death = CCLabelBMFont::create("", "bigFont.fnt");
+        death->setID("death"_spr);
+        death->setScale(0.35f);
+        death->setAnchorPoint({1.f, 0.f});
+        death->setPosition({CCDirector::get()->getWinSize().width - 4, 3.f});
+        parent->addChild(death, 1000);
+    }
+    return death;
+}
+
 static void drawMarkers(GJBaseGameLayer* layer) {
     auto objects = layer->m_objectLayer;
     if (auto old = objects->getChildByID("markers"_spr)) old->removeFromParent();
@@ -55,9 +68,8 @@ static void drawMarkers(GJBaseGameLayer* layer) {
     auto root = CCNode::create();
     root->setID("markers"_spr);
     int count = 0;
-    bool releases = setting<bool>("measure-releases");
     for (auto const& r : state().results) {
-        if (r.valid() ? !listed(r) : (!r.down && !releases)) continue;
+        if (r.valid() && !listed(r)) continue;
         if (++count > 1500) continue;
         auto c = r.valid() ? tierColor(tierOf(r.window)) : ccColor3B{160, 160, 160};
         auto one = CCNode::create();
@@ -68,7 +80,8 @@ static void drawMarkers(GJBaseGameLayer* layer) {
             ring->setPosition({r.x, r.y});
             one->addChild(ring);
         }
-        auto label = CCLabelBMFont::create(!r.valid() ? "?" : fmt::format("{}{:.3g}{}", r.stale ? "~" : "", r.window, r.tag).c_str(), "bigFont.fnt");
+        auto label = CCLabelBMFont::create(!r.valid() ? "?" : fmt::format("{}{}{}", r.stale ? "~" : "",
+            r.fine ? fmt::format("{:.2f}", r.window) : fmt::format("{:.3g}", r.window), r.tag).c_str(), "bigFont.fnt");
         label->setScale(0.42f);
         label->setColor(c);
         label->setAnchorPoint({1.f, 0.5f});
@@ -77,6 +90,7 @@ static void drawMarkers(GJBaseGameLayer* layer) {
         root->addChild(one);
     }
     objects->addChild(root, 1500);
+    state().markersBuilt = true;
 }
 
 // Barra de ritmo: solo practica y editor
@@ -164,14 +178,50 @@ void refreshVisuals(GJBaseGameLayer* layer) {
     auto& s = state();
     if (s.introLeft <= 0)
         if (auto card = parent->getChildByID("intro"_spr)) card->removeFromParent();
-    if (s.markersDirty && s.mode != Mode::Analyze) { s.markersDirty = false; drawMarkers(layer); }
+    // jugando normal: nada de HUD ni aros, solo el texto al morir
+    if (s.mode == Mode::Record && s.introLeft <= 0 && !inEditor() && !setting<bool>("hud-in-gameplay")) {
+        if (!s.idle) {
+            if (s.markersBuilt) {
+                if (auto old = layer->m_objectLayer->getChildByID("markers"_spr)) old->removeFromParent();
+                s.markersBuilt = false;
+                s.markersDirty = true;
+            }
+            if (auto hud = parent->getChildByID("hud"_spr)) hud->setVisible(false);
+            drawBar(parent);
+            s.idle = true;
+        }
+        auto death = deathLabel(parent);
+        death->setVisible(true);
+        setText(death, overlayText());
+        auto pl = PlayLayer::get();
+        if (pl && pl->m_isPracticeMode && setting<bool>("rhythm-bar")) drawBar(parent);
+        return;
+    }
+    s.idle = false;
+    if (s.markersDirty && s.mode != Mode::Analyze && (inEditor() ? s.showInEditor : watching())) { s.markersDirty = false; drawMarkers(layer); }
     if (auto markers = layer->m_objectLayer->getChildByID("markers"_spr)) {
         markers->setVisible(inEditor() ? s.showInEditor : watching());
         bool after = setting<bool>("rings-after-pass") && (s.mode == Mode::Play || PlayLayer::get());
         for (auto node : CCArrayExt<CCNode*>(markers->getChildren()))
             node->setVisible(!after || node->getTag() <= s.tick);
     }
+    if (s.projection && s.mode == Mode::Play) { // vista de proyecciones: sin aros ni contador normal
+        if (auto markers = layer->m_objectLayer->getChildByID("markers"_spr)) markers->setVisible(false);
+        for (auto id : {"hud"_spr, "death"_spr, "bar"_spr})
+            if (auto node = parent->getChildByID(id)) node->setVisible(false);
+        projFrame(layer);
+        return;
+    }
+    if (auto node = parent->getChildByID("death"_spr)) node->setVisible(true);
+    if (auto node = parent->getChildByID("bar"_spr)) node->setVisible(true);
+
+    // texto de muerte, aparte del HUD
+    setText(deathLabel(parent), s.mode == Mode::Record ? overlayText() : std::string());
+
     drawBar(parent);
+    bool active = watching() || s.mode == Mode::Analyze;
+    if (auto old = parent->getChildByID("hud"_spr)) old->setVisible(active);
+    if (!active) return;
 
     auto hud = parent->getChildByID("hud"_spr);
     if (!hud) {
@@ -289,12 +339,49 @@ void refreshVisuals(GJBaseGameLayer* layer) {
     static_cast<CCLayerColor*>(panel->getChildByID("fill"))->ignoreAnchorPointForPosition(false);
     panel->getChildByID("fill")->setAnchorPoint({0.f, 0.f});
     auto info = static_cast<CCLabelBMFont*>(hud->getChildByID("info"));
-    put("info", recording() ? "" : overlayText(),
+    put("info", recording() || s.mode == Mode::Record ? "" : overlayText(),
         analyzing ? CCPoint{win.width / 2, 36.f} : CCPoint{win.width - 4, 3.f},
         analyzing ? CCPoint{0.5f, 0.5f} : CCPoint{1.f, 0.f}, {255, 255, 255}, 0.55f);
     info->setScale(analyzing ? 0.36f : scale * 0.55f);
     info->setOpacity(255);
     info->setAlignment(kCCTextAlignmentCenter);
+}
+
+// pantalla de espera antes de las proyecciones; las palabras entre () van de su color
+void showProjectionCard(GJBaseGameLayer* layer) {
+    auto parent = layer ? hudParent(layer) : nullptr;
+    if (!parent) return;
+    auto win = CCDirector::get()->getWinSize();
+    auto card = CCLayerColor::create({10, 14, 30, 235});
+    card->setID("intro"_spr);
+    char const* lines[] = {"Projections (Accurate Gaps)", "", "(ORANGE) shows ~90% of the", "possible positions that the player",
+        "(WHITE) centre can reach, and", "(RED) shows where its hitbox", "can go to and survive"};
+    float y = win.height * 0.85f;
+    for (std::string line : lines) {
+        auto row = CCNode::create();
+        float x = 0;
+        for (size_t i = 0; i < line.size();) {
+            bool colored = line[i] == '(' && line.find(')', i) != std::string::npos && i == 0 && line[1] != 'A';
+            size_t next = colored ? line.find(')', i) + 1 : line.size();
+            auto part = line.substr(i, next - i);
+            auto label = CCLabelBMFont::create(part.c_str(), "bigFont.fnt");
+            if (colored && part == "(ORANGE)") label->setColor({255, 130, 20});
+            if (colored && part == "(RED)") label->setColor({255, 65, 65});
+            label->setScale(0.65f);
+            label->setAnchorPoint({0.f, 0.5f});
+            label->setPosition({x, 0.f});
+            x += label->getScaledContentWidth();
+            row->addChild(label);
+            i = next;
+        }
+        float fit = std::min(1.f, (win.width - 30) / std::max(x, 1.f));
+        row->setScale(fit);
+        row->setPosition({(win.width - x * fit) / 2, y});
+        card->addChild(row);
+        y -= win.height * 0.11f;
+    }
+    parent->addChild(card, 2000);
+    state().introLeft = static_cast<float>(std::max(3.0, setting<double>("intro-seconds")));
 }
 
 void showIntro(GJBaseGameLayer* layer) {
