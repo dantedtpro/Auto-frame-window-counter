@@ -5,7 +5,7 @@
   },
   "id": "dantedtpro.auto-frame-window",
   "name": "Auto Frame Window Counter",
-  "version": "v1.13.0",
+  "version": "v1.15.0",
   "developer": "dantedtpro",
   "description": "Measures frame windows by replaying your run or a macro. For practice and analysis only.",
   "settings": {

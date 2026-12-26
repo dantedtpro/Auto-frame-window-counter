@@ -119,13 +119,16 @@ struct State {
     double perClick = 0;         // segundos por click (para el tiempo restante)
     std::chrono::steady_clock::time_point clickAt;
     int adapt = 0;               // reintentos moviendo el siguiente press
-    struct Slice { float x = 0, min = 0, lo = 0, hi = 0, max = 0; };
+    struct Slice { float x = 0, min = 0, lo = 0, hi = 0, max = 0, half = 15; };
     std::vector<Slice> proj;                        // camino seguro por frame
     std::vector<std::vector<float>> samples;
     std::vector<std::pair<int, float>> trial;
     std::vector<cocos2d::CCPoint> refPos;
     std::array<float, 512> mine{};                  // tus ultimas alturas
     bool projection = false, wantProjection = false;
+    std::vector<float> refHalf;                     // media altura del hitbox por frame
+    cocos2d::CCPoint trail;
+    int trailTick = -1;
     bool markersBuilt = false, idle = false;
     bool converged = false;      // la prueba volvio al recorrido original
     double settle = 0;

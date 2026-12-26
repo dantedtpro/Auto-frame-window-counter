@@ -252,34 +252,34 @@ class $modify(EditorUI) {
     }
 };
 
-static void addLogoButton(CCNode* parent, geode::Function<void()> resume) {
+static CCMenu* addLogoButton(CCNode* parent, geode::Function<void()> resume) {
     auto sprite = CCSprite::create("afw-button.png"_spr);
-    if (!sprite) return;
+    auto menu = CCMenu::create(); // un solo menu: los botones no se pisan
+    menu->setPosition({26.f, 26.f});
+    parent->addChild(menu, 20);
+    if (!sprite) return menu;
     sprite->setScale(34.f / sprite->getContentWidth());
     auto button = CCMenuItemExt::createSpriteExtra(sprite,
         [resume = std::move(resume)](auto) mutable { afw::openMenu(std::move(resume)); });
     button->setID("menu-button"_spr);
-    auto menu = CCMenu::create();
     menu->addChild(button);
-    menu->setPosition({26.f, 26.f});
-    parent->addChild(menu, 20);
+    return menu;
 }
 
 class $modify(EditorPauseLayer) {
     void customSetup() {
         EditorPauseLayer::customSetup();
-        addLogoButton(this, [this] { this->onResume(nullptr); });
+        auto menu = addLogoButton(this, [this] { this->onResume(nullptr); });
         auto text = [] { return afw::state().showInEditor ? "Windows: On" : "Windows: Off"; };
         auto sprite = ButtonSprite::create(text(), "bigFont.fnt", "GJ_button_01.png", 0.8f);
-        sprite->setScale(0.45f);
-        auto toggle = CCMenuItemExt::createSpriteExtra(sprite, [sprite, text](auto) {
+        sprite->setScale(0.4f);
+        auto toggle = CCMenuItemExt::createSpriteExtra(sprite, [sprite, text](CCMenuItemSpriteExtra* item) {
             afw::toggleEditorWindows();
             sprite->setString(text());
+            item->updateSprite(); // el area de toque sigue al texto nuevo
         });
-        auto menu = CCMenu::create();
+        toggle->setPosition({16.f, 36.f}); // arriba del logo
         menu->addChild(toggle);
-        menu->setPosition({90.f, 26.f});
-        this->addChild(menu, 20);
     }
 };
 

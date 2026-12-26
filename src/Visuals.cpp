@@ -352,21 +352,23 @@ void showProjectionCard(GJBaseGameLayer* layer) {
     auto parent = layer ? hudParent(layer) : nullptr;
     if (!parent) return;
     auto win = CCDirector::get()->getWinSize();
-    auto card = CCLayerColor::create({10, 14, 30, 235});
+    auto card = CCLayerColor::create({0, 0, 0, 255});
     card->setID("intro"_spr);
-    char const* lines[] = {"Projections (Accurate Gaps)", "", "(ORANGE) shows ~90% of the", "possible positions that the player",
-        "(WHITE) centre can reach, and", "(RED) shows where its hitbox", "can go to and survive"};
-    float y = win.height * 0.85f;
+    char const* lines[] = {"Projections (Accurate Gaps)", "", "(RED) shows the possible positions", "of the centre that (WHITE) survives",
+        "(SKY) shows the possible hitboxes", "that (GREEN) survives"};
+    float y = win.height * 0.82f;
     for (std::string line : lines) {
         auto row = CCNode::create();
         float x = 0;
         for (size_t i = 0; i < line.size();) {
-            bool colored = line[i] == '(' && line.find(')', i) != std::string::npos && i == 0 && line[1] != 'A';
-            size_t next = colored ? line.find(')', i) + 1 : line.size();
+            // cada palabra entre () que sea un color se pinta
+            size_t open = line.find('(', i), close = open == std::string::npos ? open : line.find(')', open);
+            size_t next = open == std::string::npos ? line.size() : open > i ? open : close + 1;
             auto part = line.substr(i, next - i);
             auto label = CCLabelBMFont::create(part.c_str(), "bigFont.fnt");
-            if (colored && part == "(ORANGE)") label->setColor({255, 130, 20});
-            if (colored && part == "(RED)") label->setColor({255, 65, 65});
+            if (part == "(RED)") label->setColor({255, 65, 65});
+            if (part == "(SKY)") label->setColor({60, 160, 255});
+            if (part == "(GREEN)") label->setColor({65, 255, 75});
             label->setScale(0.65f);
             label->setAnchorPoint({0.f, 0.5f});
             label->setPosition({x, 0.f});
@@ -378,7 +380,7 @@ void showProjectionCard(GJBaseGameLayer* layer) {
         row->setScale(fit);
         row->setPosition({(win.width - x * fit) / 2, y});
         card->addChild(row);
-        y -= win.height * 0.11f;
+        y -= win.height * 0.12f;
     }
     parent->addChild(card, 2000);
     state().introLeft = static_cast<float>(std::max(3.0, setting<double>("intro-seconds")));

@@ -74,7 +74,7 @@ class MenuPopup : public Popup {
 
     void drawTabs() {
         m_tabs->removeAllChildren();
-        char const* names[] = {"Home", "Macros", "Clicks", "Heatmap", "Train", "Options", "Bands", "Modes"};
+        char const* names[] = {"Home", "Macros", "Clicks", "Heatmap", "Train", "Bands", "Modes", "Options"};
         for (int i = 0; i < 8; ++i)
             button(m_tabs, names[i], {58.f, 230.f - i * 30.f}, 92.f, [this, i] { s_tab = i; later(); },
                 i == s_tab ? "GJ_button_02.png" : "GJ_button_04.png");
@@ -97,9 +97,9 @@ class MenuPopup : public Popup {
             case 2: clicks(); break;
             case 3: heatmap(); break;
             case 4: train(); break;
-            case 5: options(); break;
-            case 6: bandsPage(); break;
-            case 7: modes(); break;
+            case 5: bandsPage(); break;
+            case 6: modes(); break;
+            case 7: options(); break;
             default: home();
         }
     }
