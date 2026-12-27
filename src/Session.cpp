@@ -1066,6 +1066,7 @@ Run parseRun(matjson::Value root) {
             static_cast<float>(o["y"].asDouble().unwrapOr(0)),
             o["h"].asBool().unwrapOr(true),
             o["f"].asBool().unwrapOr(false),
+            0.f, 0.f, // x2, y2 (se cargan abajo)
             static_cast<int>(o["g"].asInt().unwrapOr(0))});
         run.inputs.back().x2 = static_cast<float>(o["u"].asDouble().unwrapOr(0));
         run.inputs.back().y2 = static_cast<float>(o["v"].asDouble().unwrapOr(0));
