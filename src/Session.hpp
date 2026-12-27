@@ -22,6 +22,7 @@ struct Input {
     float x = 0, y = 0;       // posicion del jugador
     bool hold = false;        // ship/wave/robot/swing: el release importa (en releases)
     bool fly = false;         // ship/wave/swing: se maniobra todo el tiempo
+    float x2 = 0, y2 = 0;     // segundo jugador en dual
     int mode = 0;             // 0 cubo, 1 ship, 2 ball, 3 ufo, 4 wave, 5 robot, 6 spider, 7 swing
 };
 
@@ -36,6 +37,7 @@ struct Run {
 struct Result {
     double time; int button; bool p1, down; double window; std::string tag;
     double early = 0, late = 0; float x = 0, y = 0;
+    float x2 = 0, y2 = 0;
     Habit habit;
     bool extra = false;       // se puede sacar sin morir
     double move = 0, gain = 0; // ruta: mover este click agranda la ventana siguiente
@@ -119,17 +121,23 @@ struct State {
     double perClick = 0;         // segundos por click (para el tiempo restante)
     std::chrono::steady_clock::time_point clickAt;
     int adapt = 0;               // reintentos moviendo el siguiente press
-    struct Slice { float x = 0, min = 0, lo = 0, hi = 0, max = 0, half = 15; };
+    struct Slice { float x = 0, min = 0, lo = 0, hi = 0, max = 0, half = 15, lift = 0; };
     std::vector<Slice> proj;                        // camino seguro por frame
     std::vector<std::vector<float>> samples;
     std::vector<std::pair<int, float>> trial;
     std::vector<cocos2d::CCPoint> refPos;
     std::array<float, 512> mine{};                  // tus ultimas alturas
     bool projection = false, wantProjection = false;
+    bool allowMusic = false;
+    std::vector<float> refLift;
     std::vector<float> refHalf;                     // media altura del hitbox por frame
     cocos2d::CCPoint trail;
     int trailTick = -1;
     bool markersBuilt = false, idle = false;
+    uint64_t runId = 0;
+    int trials = 0, expected = 1; // para la barra al medir solo lo cambiado
+    bool quick = false;          // recalculo tras editar
+    bool full = false;           // analisis completo en curso
     bool converged = false;      // la prueba volvio al recorrido original
     double settle = 0;
     StartPosObject* startPos = nullptr;
@@ -171,6 +179,22 @@ void reanalyze();
 void watchLevel();
 void toggleEditorWindows();
 void quickAnalysis();
+bool shownResult(Result const& r);
+void playSong();
+void stopSong();
+void videoMusic();
+void projHide();
+matjson::Value analysisJson();
+void parseResults(matjson::Value root);
+matjson::Value runJson(Run const& run);
+Run parseRun(matjson::Value root);
+void saveResume(GJGameLevel* level);
+void clearResume(GJGameLevel* level);
+bool canResume(GJGameLevel* level, Run const& run);
+bool resumeAnalysis(GJGameLevel* level);
+void storeAnalysis(GJGameLevel* level);
+std::vector<std::filesystem::path> listAnalyses();
+bool useAnalysis(std::filesystem::path const& path);
 void projClear();
 void projTick(GJBaseGameLayer* layer);
 void projEnd(bool survived);
@@ -198,6 +222,7 @@ void saveBands();
 void resetBands();
 int tiers();
 int tierOf(double window);
+int measureLimit();
 std::string tierShort(int tier);
 std::string soundFile(double window);
 void videoSound(std::string const& file);

@@ -125,6 +125,9 @@ void record(GJBaseGameLayer* layer, bool down, int button, bool p1) {
         in.hold = pl->m_isShip || pl->m_isDart || pl->m_isRobot || pl->m_isSwing;
         in.fly = pl->m_isShip || pl->m_isDart || pl->m_isSwing;
         in.mode = modeOf(pl);
+        if (layer->m_gameState.m_isDualMode && p1 && layer->m_player2) {
+            in.x2 = layer->m_player2->getPositionX(); in.y2 = layer->m_player2->getPositionY();
+        }
     }
     s.cur.inputs.push_back(in);
 }
@@ -139,6 +142,9 @@ static void send(GJBaseGameLayer* layer, Input const& in) {
                 m.hold = pl->m_isShip || pl->m_isDart || pl->m_isRobot || pl->m_isSwing;
                 m.fly = pl->m_isShip || pl->m_isDart || pl->m_isSwing;
                 m.mode = modeOf(pl);
+                if (layer->m_gameState.m_isDualMode && in.p1 && layer->m_player2) {
+                    m.x2 = layer->m_player2->getPositionX(); m.y2 = layer->m_player2->getPositionY();
+                }
             }
             break;
         }
@@ -212,6 +218,11 @@ void stopBusy(char const* msg) {
     auto& s = state();
     if (!busy()) return;
     if (!s.targets.empty()) { s.results = s.old; s.targets.clear(); } // recalculo cancelado
+    if (s.mode == Mode::Analyze && s.full && s.phase != 6) // quedo a medias: se puede continuar
+        if (auto layer = activeLayer()) saveResume(layer->m_level);
+    s.full = false;
+    if (s.quick) s.end = s.macro.end;
+    s.quick = false;
     if (s.restore) {
         s.results = s.backup; s.restore = false; s.temporary = false;
         projClear(); // el camino seguro anterior tambien vuelve
@@ -245,8 +256,10 @@ void stopBusy(char const* msg) {
         s.hidden = false;
     }
     s.introLeft = 0;
+    bool const wasPlay = s.mode == Mode::Play;
     s.mode = Mode::Record;
     startAttempt();
+    if (wasPlay && msg && PlayLayer::get()) playSong(); // el replay la habia tomado
     s.markersDirty = true;
     if (msg) notify(msg);
 }
@@ -294,7 +307,7 @@ static void makeSearch(size_t index) {
     auto precision = Mod::get()->getSettingValue<std::string>("precision");
     auto mode = precision == "Fast" ? Precision::Fast
               : precision == "Max" ? Precision::Max : Precision::Normal;
-    int cap = static_cast<int>(Mod::get()->getSettingValue<int64_t>("max-window")) * s.div;
+    int cap = measureLimit() * s.div;
     int lo = std::max(-cap, static_cast<int>(std::ceil((prev - me.time) * s.div + 0.5)));
     int hi = std::min(cap, static_cast<int>(std::floor((after - me.time) * s.div - 0.5)));
     s.search.emplace(std::min(lo, 0), std::max(hi, 0), cap, mode);
@@ -305,6 +318,7 @@ static constexpr int ADAPT[] = {0, -1, 1};
 static int deadline() {
     auto& s = state();
     int last = s.macro.completed ? s.macro.end : s.macro.end - 1;
+    if (s.phase == 4 && s.quick) return std::min(s.end, last);
     if (s.phase >= 4) return s.phase == 3 ? std::min(s.goal, last) : last;
     if (s.phase == 3) return std::min(s.goal, last);
     auto const& in = s.macro.inputs;
@@ -347,6 +361,7 @@ static void afterAlign() {
 
 static void launch() {
     auto& s = state();
+    ++s.trials;
     s.queue = s.macro.inputs;
     if (s.phase == 6) shiftMacro(s.queue, ALIGN[s.align]);
     auto shift = [&](size_t i, int units) {
@@ -518,7 +533,7 @@ static void checkStep(bool died) {
     }
     s.phase = 0;
     if (!prepare()) s.phase = -1;
-    else if (needReference()) { fastClear(); s.phase = 5; }
+    else if (!s.quick && needReference()) { fastClear(); s.phase = 5; }
 }
 
 static void finish(GJBaseGameLayer* layer);
@@ -527,6 +542,7 @@ static bool startRoute() {
     auto& s = state();
     auto const& r = s.results.back();
     int samples = static_cast<int>(Mod::get()->getSettingValue<int64_t>("note-count"));
+    if (s.quick) return false; // al editar solo interesa la ventana
     if (r.extra || (samples < 2 && !Mod::get()->getSettingValue<bool>("route") && !Mod::get()->getSettingValue<bool>("chain")))
         return false;
     s.follow = find(s.index, true);
@@ -607,6 +623,7 @@ void toggleAnalysis() {
     s.pendingShift = 0;
     s.index = 0;
     s.end = s.macro.end;
+    s.full = true;
     s.feedback.clear();
     s.started = std::chrono::steady_clock::now();
     beginBusy(Mode::Analyze);
@@ -614,11 +631,12 @@ void toggleAnalysis() {
         layer->m_objectLayer->setVisible(false);
         s.hidden = true;
     }
+    bool resumed = resumeAnalysis(layer->m_level);
     if (!prepare()) return stopBusy("Nothing to measure");
     fastClear();
     if (needReference()) s.phase = 5;
     s.autoReplay = !inEditor() && Mod::get()->getSettingValue<bool>("auto-replay");
-    if (s.macro.imported || s.macro.stitched) {
+    if (!resumed && (s.macro.imported || s.macro.stitched)) {
         s.phase = 6;
         s.align = 0;
         s.bestTick = -1;
@@ -626,6 +644,18 @@ void toggleAnalysis() {
     }
     launch();
     notify(fmt::format("Analyzing {} inputs", s.macro.inputs.size()));
+}
+
+void stopSong() { FMODAudioEngine::sharedEngine()->stopAllMusic(true); }
+
+void playSong() {
+    auto pl = PlayLayer::get();
+    if (!pl) return;
+    stopSong();
+    state().allowMusic = true;
+    pl->startMusic();
+    state().allowMusic = false;
+    videoMusic();
 }
 
 void togglePlayback() {
@@ -639,6 +669,7 @@ void togglePlayback() {
     restart();
     if (s.projection) return showProjectionCard(activeLayer());
     if (Mod::get()->getSettingValue<bool>("intro")) showIntro(activeLayer());
+    if (s.introLeft <= 0) playSong(); // sin pantalla de inicio arranca ya
 }
 
 // Despues de cada update del juego: termino la prueba?
@@ -753,6 +784,7 @@ void stepBusy(GJBaseGameLayer* layer) {
         added.note = split + (!split.empty() && !from.empty() ? "\n" : "") + from;
         added.fine = s.div > 1;
         added.mode = in.mode;
+        added.x2 = in.x2; added.y2 = in.y2;
         for (auto const& [time, shift] : s.moved)
             if (std::abs(time - added.time) < 0.01) added.shift += shift;
         if (s.broken >= 0 && std::abs(s.broken - added.time) < 0.01) added.tag = "roto";
@@ -764,7 +796,7 @@ void stepBusy(GJBaseGameLayer* layer) {
                 break;
             }
         if (in.down && s.results.back().valid()) {
-            if (Mod::get()->getSettingValue<bool>("find-extra")) { s.phase = 1; more = true; }
+            if (!s.quick && Mod::get()->getSettingValue<bool>("find-extra")) { s.phase = 1; more = true; }
             else more = startRoute();
         }
     }
@@ -795,15 +827,14 @@ static std::filesystem::path macroPath(GJGameLevel* level) {
     return saveDir() / fmt::format("macro-{}.json", fileKey(level));
 }
 
-void saveResults(GJGameLevel* level) {
+matjson::Value analysisJson() {
     auto& s = state();
-    if (s.results.empty() || s.temporary) return;
     auto list = matjson::Value::array();
     for (auto const& r : s.results) {
         auto o = matjson::Value::object();
         o["t"] = r.time; o["b"] = r.button; o["p1"] = r.p1; o["d"] = r.down; o["w"] = r.window;
         o["m"] = r.tag; o["e"] = r.early; o["l"] = r.late; o["x"] = r.x; o["y"] = r.y;
-        o["nt"] = r.note; o["fi"] = r.fine; o["md"] = r.mode; o["st"] = r.stale; o["sh"] = r.shift; o["dl"] = r.delta; o["cl"] = r.chainLo; o["ch"] = r.chainHi;
+        o["nt"] = r.note; o["fi"] = r.fine; o["md"] = r.mode; o["u"] = r.x2; o["v"] = r.y2; o["st"] = r.stale; o["sh"] = r.shift; o["dl"] = r.delta; o["cl"] = r.chainLo; o["ch"] = r.chainHi;
         o["x2"] = r.extra; o["mv"] = r.move; o["g"] = r.gain;
         o["n"] = r.habit.n; o["s"] = r.habit.sum; o["q"] = r.habit.sq;
         list.push(std::move(o));
@@ -813,8 +844,14 @@ void saveResults(GJGameLevel* level) {
     root["l"] = s.lstar; root["k"] = s.linked;
     root["hash"] = std::to_string(s.savedHash);
     root["results"] = std::move(list);
+    return root;
+}
+
+void saveResults(GJGameLevel* level) {
+    auto& s = state();
+    if (s.results.empty() || s.temporary) return;
     (void) utils::file::writeString(utf(saveDir() / fmt::format("analisis-{}.json", fileKey(level))),
-        root.dump(matjson::NO_INDENTATION));
+        analysisJson().dump(matjson::NO_INDENTATION));
 }
 
 static void finish(GJBaseGameLayer* layer) {
@@ -828,10 +865,14 @@ static void finish(GJBaseGameLayer* layer) {
         });
         if (!again) s.results.push_back(o);
     }
+    bool const whole = s.targets.empty();
+    s.full = false;
     s.targets.clear();
     std::stable_sort(s.results.begin(), s.results.end(), [](Result const& x, Result const& y) { return x.time < y.time; });
     updatePrecision();
+    if (s.quick) s.end = s.macro.end;
     s.savedHash = inEditor() ? s.seen : 0;
+    if (whole) { clearResume(layer->m_level); storeAnalysis(layer->m_level); }
     if (s.canRepair) { // copia de la macro original para deshacer
         auto path = macroPath(layer->m_level);
         std::error_code ec;
@@ -882,7 +923,18 @@ void reanalyze() {
     s.broken = -1;
     s.repairs = 0;
     if (s.canRepair) s.phase = 4;
-    else if (needReference()) s.phase = 5;
+    s.quick = true;
+    s.trials = 0;
+    s.expected = s.canRepair ? 1 : 0;
+    double lastTarget = 0;
+    for (auto const& o : s.old)
+        if (o.stale) {
+            s.expected += static_cast<int>(o.window * s.baseDiv) + 3;
+            lastTarget = std::max(lastTarget, o.time);
+        }
+    s.expected = std::max(1, s.expected);
+    s.goal = static_cast<int>(lastTarget) + 300; // hasta aca se revisa si ahora muere
+    s.end = std::min(s.macro.end, s.goal);
     fastClear();
     launch();
 }
@@ -913,7 +965,11 @@ void loadResults(GJGameLevel* level) {
     s.last = load(level); // el run guardado sigue disponible
     auto res = utils::file::readJson(utf(saveDir() / fmt::format("analisis-{}.json", fileKey(level))));
     if (!res) return;
-    auto root = res.unwrap();
+    parseResults(res.unwrap());
+}
+
+void parseResults(matjson::Value root) {
+    auto& s = state();
     s.end = static_cast<int>(root["end"].asInt().unwrapOr(0));
     s.savedHash = std::strtoull(root["hash"].asString().unwrapOr("0").c_str(), nullptr, 10);
     for (auto const& o : root["results"]) {
@@ -926,6 +982,8 @@ void loadResults(GJGameLevel* level) {
         r.note = o["nt"].asString().unwrapOr("");
         r.fine = o["fi"].asBool().unwrapOr(false);
         r.mode = static_cast<int>(o["md"].asInt().unwrapOr(0));
+        r.x2 = static_cast<float>(o["u"].asDouble().unwrapOr(0));
+        r.y2 = static_cast<float>(o["v"].asDouble().unwrapOr(0));
         r.stale = o["st"].asBool().unwrapOr(false);
         r.shift = o["sh"].asDouble().unwrapOr(0);
         r.delta = o["dl"].asDouble().unwrapOr(0);
@@ -959,14 +1017,13 @@ void updatePrecision() {
 }
 
 
-void save(GJGameLevel* level, Run const& run) {
-    if (run.inputs.empty()) return;
+matjson::Value runJson(Run const& run) {
     auto root = matjson::Value::object();
     auto list = matjson::Value::array();
     for (auto const& in : run.inputs) {
         auto o = matjson::Value::object();
         o["t"] = in.time; o["b"] = in.button; o["p1"] = in.p1; o["d"] = in.down;
-        o["x"] = in.x; o["y"] = in.y; o["h"] = in.hold; o["f"] = in.fly; o["g"] = in.mode;
+        o["x"] = in.x; o["y"] = in.y; o["h"] = in.hold; o["f"] = in.fly; o["g"] = in.mode; o["u"] = in.x2; o["v"] = in.y2;
         list.push(std::move(o));
     }
     root["end"] = run.end;
@@ -974,14 +1031,21 @@ void save(GJGameLevel* level, Run const& run) {
     root["imported"] = run.imported;
     root["stitched"] = run.stitched;
     root["inputs"] = std::move(list);
-    (void) utils::file::writeString(utf(macroPath(level)), root.dump(matjson::NO_INDENTATION));
+    return root;
+}
+
+void save(GJGameLevel* level, Run const& run) {
+    if (run.inputs.empty()) return;
+    (void) utils::file::writeString(utf(macroPath(level)), runJson(run).dump(matjson::NO_INDENTATION));
 }
 
 Run load(GJGameLevel* level) {
-    Run run;
     auto res = utils::file::readJson(utf(macroPath(level)));
-    if (!res) return run;
-    auto root = res.unwrap();
+    return res ? parseRun(res.unwrap()) : Run{};
+}
+
+Run parseRun(matjson::Value root) {
+    Run run;
     run.end = static_cast<int>(root["end"].asInt().unwrapOr(0));
     run.completed = root["completed"].asBool().unwrapOr(false);
     run.imported = root["imported"].asBool().unwrapOr(false);
@@ -1003,6 +1067,8 @@ Run load(GJGameLevel* level) {
             o["h"].asBool().unwrapOr(true),
             o["f"].asBool().unwrapOr(false),
             static_cast<int>(o["g"].asInt().unwrapOr(0))});
+        run.inputs.back().x2 = static_cast<float>(o["u"].asDouble().unwrapOr(0));
+        run.inputs.back().y2 = static_cast<float>(o["v"].asDouble().unwrapOr(0));
     }
     return run;
 }
@@ -1011,11 +1077,17 @@ std::string overlayText() {
     auto& s = state();
     if (s.mode != Mode::Analyze)
         return std::chrono::steady_clock::now() - s.feedbackAt < std::chrono::seconds(3) ? s.feedback : std::string();
-    if (s.phase == 6) return "Matching the macro to the level...\nF6 cancels";
-    if (s.phase == 5) return "Preparing: one full run first\nF6 cancels";
-    if (s.phase >= 3) return s.fixing ? fmt::format("Fixing the macro: {} clicks moved\nF6 cancels", s.moved.size()) : "Fixing the clicks that now die...\nF6 cancels";
+    if (!s.quick && s.phase == 6) return "Matching the macro to the level...\nF6 cancels";
+    if (!s.quick && s.phase == 5) return "Preparing: one full run first\nF6 cancels";
+    if (!s.quick && s.phase >= 3) return s.fixing ? fmt::format("Fixing the macro: {} clicks moved\nF6 cancels", s.moved.size()) : "Fixing the clicks that now die...\nF6 cancels";
     if (!s.search) return "";
-    if (!s.targets.empty()) return "Measuring only the changed click\nF6 cancels";
+    if (s.quick) {
+        float done = progress();
+        double spent = std::chrono::duration<double>(std::chrono::steady_clock::now() - s.started).count();
+        return done > 0.05f ? fmt::format("Measuring the changed click {}%\nAbout {:.0f}s left  -  F6 cancels",
+            static_cast<int>(done * 100), std::ceil(spent * (1 - done) / done))
+            : std::string("Measuring the changed click\nF6 cancels");
+    }
     size_t total = s.macro.inputs.size(), at = s.index;
     int left = s.perClick > 0 ? static_cast<int>(s.perClick * (total - at)) : -1;
     return fmt::format("Analyzing click {} of {}\n{}  -  F6 cancels", at + 1, total,
@@ -1025,6 +1097,10 @@ std::string overlayText() {
 
 float progress() {
     auto& s = state();
+    if (s.mode == Mode::Analyze && s.quick) {
+        double part = s.end > 0 ? std::min(1.0, static_cast<double>(s.tick) / s.end) : 0;
+        return static_cast<float>(std::min(0.95, (std::max(0, s.trials - 1) + part) / s.expected));
+    }
     if (s.mode != Mode::Analyze || s.phase == 5 || s.phase == 6 || s.macro.inputs.empty() || !s.targets.empty()) return 0;
     return static_cast<float>(s.index) / s.macro.inputs.size();
 }

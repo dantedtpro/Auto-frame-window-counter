@@ -5,7 +5,7 @@
   },
   "id": "dantedtpro.auto-frame-window",
   "name": "Auto Frame Window Counter",
-  "version": "v1.15.0",
+  "version": "v1.19.1",
   "developer": "dantedtpro",
   "description": "Measures frame windows by replaying your run or a macro. For practice and analysis only.",
   "settings": {
@@ -59,7 +59,7 @@
     },
     "max-window": {
       "name": "Max window (frames)",
-      "description": "A click stops being measured once its window is bigger than this. It is shown with a + sign. Lower is faster.",
+      "description": "Only used when the last band is open (like 10+): windows bigger than this are not shown. If the last band has an end (like 12-14), that end is the limit. Lower is faster.",
       "type": "int",
       "default": 12,
       "min": 1,
@@ -138,7 +138,7 @@
     },
     "projections-in-replay": {
       "name": "Projections in replay",
-      "description": "The replay (and the video) ends with a title card and a second run on a plain layout showing the safe path.",
+      "description": "The replay (and the video) ends with a title card and a second run on a plain layout showing the safe path: red for the centre, sky blue for the hitbox, green and white for the player.",
       "type": "bool",
       "default": true
     },

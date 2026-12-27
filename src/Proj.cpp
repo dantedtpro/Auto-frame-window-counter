@@ -9,7 +9,12 @@ namespace afw {
 
 void projClear() {
     auto& s = state();
-    s.proj.clear(); s.samples.clear(); s.trial.clear(); s.refPos.clear(); s.refHalf.clear();
+    s.proj.clear(); s.samples.clear(); s.trial.clear(); s.refPos.clear(); s.refHalf.clear(); s.refLift.clear();
+}
+
+// en ship la linea sale del cubo que va arriba de la nave
+static float lift(PlayerObject* p) {
+    return p->m_isShip ? (p->m_isUpsideDown ? -5.f : 5.f) * p->m_vehicleSize : 0.f;
 }
 
 // una vez por frame de fisica: solo anota posiciones
@@ -25,6 +30,8 @@ void projTick(GJBaseGameLayer* layer) {
         s.refPos[t] = pos;
         if (s.refHalf.size() <= t) s.refHalf.resize(t + 1, 15.f);
         s.refHalf[t] = layer->m_player1->getObjectRect().size.height / 2;
+        if (s.refLift.size() <= t) s.refLift.resize(t + 1, 0.f);
+        s.refLift[t] = lift(layer->m_player1);
     } else if (s.phase == 0) s.trial.push_back({s.tick, pos.y});
 }
 
@@ -39,7 +46,7 @@ void projEnd(bool survived) {
 }
 
 static std::filesystem::path projPath(GJGameLevel* level) {
-    return saveDir() / fmt::format("proj2-{}-{}.bin", level->m_levelID.value(), std::string(level->m_levelName).size());
+    return saveDir() / fmt::format("proj3-{}-{}.bin", level->m_levelID.value(), std::string(level->m_levelName).size());
 }
 
 // por frame: {x, minimo, 5%, 95%, maximo}
@@ -53,7 +60,8 @@ void projBuild(GJGameLevel* level) {
         if (t < s.samples.size()) v.insert(v.end(), s.samples[t].begin(), s.samples[t].end());
         std::sort(v.begin(), v.end());
         size_t n = v.size() - 1;
-        s.proj[t] = {s.refPos[t].x, v.front(), v[n / 20], v[n - n / 20], v.back(), t < s.refHalf.size() ? s.refHalf[t] : 15.f};
+        s.proj[t] = {s.refPos[t].x, v.front(), v[n / 20], v[n - n / 20], v.back(), t < s.refHalf.size() ? s.refHalf[t] : 15.f,
+            t < s.refLift.size() ? s.refLift[t] : 0.f};
     }
     ByteVector bytes(s.proj.size() * sizeof(State::Slice));
     std::memcpy(bytes.data(), s.proj.data(), bytes.size());
@@ -84,97 +92,142 @@ std::string corridorReport() {
     return fmt::format("Died: went too {} {:.2f}s before dying", high ? "high" : "low", (s.tick - out) / 240.0);
 }
 
-static void rect(CCDrawNode* draw, float x1, float y1, float x2, float y2, ccColor4F fill, float border, ccColor4F line) {
-    CCPoint v[4] = {{x1, y1}, {x2, y1}, {x2, y2}, {x1, y2}};
-    draw->drawPolygon(v, 4, fill, border, line);
+namespace {
+// relleno continuo (sin las rayas que dejan los poligonos sueltos)
+class Strip : public CCNode {
+public:
+    std::vector<ccVertex2F> points;
+    ccColor4F color;
+    static Strip* create(ccColor4F color) {
+        auto ret = new Strip();
+        ret->init();
+        ret->color = color;
+        ret->setShaderProgram(CCShaderCache::sharedShaderCache()->programForKey(kCCShader_PositionColor));
+        ret->autorelease();
+        return ret;
+    }
+    void add(float x, float low, float high) {
+        points.push_back({x, low});
+        points.push_back({x, high});
+    }
+    void draw() override {
+        if (points.size() < 4) return;
+        CC_NODE_DRAW_SETUP();
+        ccGLEnableVertexAttribs(kCCVertexAttribFlag_Position | kCCVertexAttribFlag_Color);
+        ccGLBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        std::vector<ccColor4F> colors(points.size(), color);
+        glVertexAttribPointer(kCCVertexAttrib_Position, 2, GL_FLOAT, GL_FALSE, 0, points.data());
+        glVertexAttribPointer(kCCVertexAttrib_Color, 4, GL_FLOAT, GL_FALSE, 0, colors.data());
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, static_cast<GLsizei>(points.size()));
+    }
+};
+
+std::vector<Ref<GameObject>> s_hidden; // decoracion escondida mientras se ven las proyecciones
+
+ccColor4F const BLUE{0.14f, 0.52f, 0.92f, 1.f}, RED{0.93f, 0.26f, 0.29f, 1.f}, GREEN{0.3f, 0.93f, 0.35f, 1.f};
+ccColor4F fade(ccColor4F c, float a) { return {c.r * 0.7f, c.g * 0.7f, c.b * 0.7f, a}; }
+} // namespace
+
+void projHide() {
+    for (auto const& o : s_hidden) o->setVisible(false);
 }
 
+// el nivel real en modo layout: sin decoracion, con sus portales, orbes y pads de siempre
 static CCNode* buildView(GJBaseGameLayer* layer) {
     auto& s = state();
+    s_hidden.clear();
+    for (auto o : CCArrayExt<GameObject*>(layer->m_objects)) {
+        if (o->m_objectType != GameObjectType::Decoration || o->m_isHide) continue;
+        o->m_isHide = true;
+        o->setVisible(false);
+        s_hidden.push_back(o);
+    }
+    auto size = CCDirector::get()->getWinSize();
+    auto back = CCLayerColor::create({43, 50, 62, 255}, size.width, size.height);
+    back->setID("proj-back"_spr);
+    layer->addChild(back, layer->m_objectLayer->getZOrder() - 1);
+
     auto root = CCNode::create();
     root->setID("projection"_spr);
-    auto draw = CCDrawNode::create();
-    root->addChild(draw);
-    float end = 3000;
-    for (auto o : CCArrayExt<GameObject*>(layer->m_objects)) end = std::max(end, o->getPositionX() + 3000);
-    rect(draw, -3000, -3000, end, 6000, {0.05f, 0.06f, 0.1f, 1.f}, 0, {0, 0, 0, 0}); // fondo liso
-    rect(draw, -3000, -3000, end, 90, {0.1f, 0.12f, 0.2f, 1.f}, 0.5f, {0.6f, 0.6f, 0.7f, 1.f}); // piso
-    int count = 0;
-    for (auto o : CCArrayExt<GameObject*>(layer->m_objects)) {
-        auto type = o->m_objectType;
-        if (type == GameObjectType::Decoration || ++count > 20000) continue;
-        auto r = o->getObjectRect();
-        bool solid = type == GameObjectType::Solid || type == GameObjectType::Slope;
-        bool hazard = type == GameObjectType::Hazard || type == GameObjectType::AnimatedHazard;
-        ccColor4F line = solid ? ccColor4F{0.8f, 0.85f, 1.f, 1.f} : hazard ? ccColor4F{1.f, 0.3f, 0.3f, 1.f}
-                                                                           : ccColor4F{1.f, 0.9f, 0.3f, 1.f};
-        rect(draw, r.getMinX(), r.getMinY(), r.getMaxX(), r.getMaxY(), {line.r, line.g, line.b, 0.15f}, 0.5f, line);
-    }
-    // celeste: todo lo que puede ocupar el hitbox; rojo: donde puede ir el centro
-    auto area = [&](State::Slice const& a, State::Slice const& b, float la, float lb, float ha, float hb, ccColor3B c) {
-        CCPoint q[4] = {{a.x, la}, {b.x, lb}, {b.x, hb}, {a.x, ha}};
-        draw->drawPolygon(q, 4, {c.r / 255.f, c.g / 255.f, c.b / 255.f, 0.35f}, 0, {0, 0, 0, 0});
-    };
-    auto edges = [&](State::Slice const& a, State::Slice const& b, float la, float lb, float ha, float hb, ccColor4F c) {
-        draw->drawSegment({a.x, la}, {b.x, lb}, 1.f, c);
-        draw->drawSegment({a.x, ha}, {b.x, hb}, 1.f, c);
-    };
-    for (size_t pass = 0; pass < 2; ++pass)
-        for (size_t t = 4; t < s.proj.size(); t += 4) {
-            auto const& a = s.proj[t - 4];
-            auto const& b = s.proj[t];
-            if (a.x <= 0 || b.x <= 0 || std::abs(b.x - a.x) > 30) continue;
-            if (pass == 0) {
-                area(a, b, a.min - a.half, b.min - b.half, a.max + a.half, b.max + b.half, {40, 130, 230});
-                edges(a, b, a.min - a.half, b.min - b.half, a.max + a.half, b.max + b.half, {0.2f, 0.55f, 0.95f, 1.f});
+    // azul: todo lo que puede ocupar el hitbox; rojo: donde puede ir la linea blanca
+    for (int pass = 0; pass < 2; ++pass) {
+        auto color = pass ? RED : BLUE;
+        auto lines = CCDrawNode::create();
+        Strip* strip = nullptr;
+        State::Slice last;
+        for (size_t t = 0; t < s.proj.size(); t += 4) {
+            auto const& a = s.proj[t];
+            if (a.x <= 0) continue;
+            bool joined = strip && std::abs(a.x - last.x) <= 30;
+            auto low = [&](State::Slice const& v) { return v.min + v.lift - (pass ? 0 : v.half); };
+            auto high = [&](State::Slice const& v) { return v.max + v.lift + (pass ? 0 : v.half); };
+            if (!joined) {
+                strip = Strip::create(fade(color, 0.55f));
+                root->addChild(strip, pass * 2);
             } else {
-                area(a, b, a.min, b.min, a.max, b.max, {240, 70, 70});
-                edges(a, b, a.min, b.min, a.max, b.max, {1.f, 0.25f, 0.28f, 1.f});
+                lines->drawSegment({last.x, low(last)}, {a.x, low(a)}, 1.3f, color);
+                lines->drawSegment({last.x, high(last)}, {a.x, high(a)}, 1.3f, color);
             }
+            strip->add(a.x, low(a), high(a));
+            last = a;
         }
-    auto trail = CCDrawNode::create(); // rastro verde y blanco, se va agregando
+        root->addChild(lines, pass * 2 + 1);
+    }
+    auto green = Strip::create(fade(GREEN, 0.45f));
+    green->setID("green");
+    root->addChild(green, 4);
+    auto trail = CCDrawNode::create(); // bordes verdes, linea blanca y circulos
     trail->setID("trail");
-    root->addChild(trail);
+    root->addChild(trail, 5);
+    auto front = CCDrawNode::create();
+    front->setID("front");
+    root->addChild(front, 6);
     s.trailTick = -1;
-    auto player = CCDrawNode::create();
-    player->setID("me");
-    root->addChild(player);
-    layer->m_objectLayer->addChild(root, 3000);
+    layer->m_objectLayer->addChild(root, -1); // debajo de los objetos y del jugador
     return root;
 }
 
 void projRemove(GJBaseGameLayer* layer) {
+    for (auto const& o : s_hidden) {
+        o->m_isHide = false;
+        o->setVisible(true);
+    }
+    s_hidden.clear();
+    if (auto old = layer->getChildByID("proj-back"_spr)) old->removeFromParent();
     if (auto old = layer->m_objectLayer->getChildByID("projection"_spr)) old->removeFromParent();
     if (layer->m_uiLayer)
         if (auto old = layer->m_uiLayer->getChildByID("proj-hud"_spr)) old->removeFromParent();
 }
 
-// en cada frame del replay: jugador y, a la izquierda, solo los numeros con el color de su banda
+// en cada frame: rastro del jugador y, a la izquierda, solo los numeros con el color de su banda
 void projFrame(GJBaseGameLayer* layer) {
     auto& s = state();
     auto view = layer->m_objectLayer->getChildByID("projection"_spr);
     if (!view) view = buildView(layer);
-    auto player = static_cast<CCDrawNode*>(view->getChildByID("me"));
+    auto green = static_cast<Strip*>(view->getChildByID("green"));
     auto trail = static_cast<CCDrawNode*>(view->getChildByID("trail"));
-    player->clear();
-    auto p = layer->m_player1->getPosition();
-    float half = layer->m_player1->getObjectRect().size.height / 2;
-    rect(player, p.x - half, p.y - half, p.x + half, p.y + half, {0.2f, 0.9f, 0.3f, 0.25f}, 1.2f, {0.25f, 0.95f, 0.35f, 1.f});
-    if (s.trailTick >= 0 && s.tick > s.trailTick && std::abs(p.x - s.trail.x) < 60) {
+    auto front = static_cast<CCDrawNode*>(view->getChildByID("front"));
+    auto me = layer->m_player1;
+    auto p = me->getPosition();
+    float half = me->getObjectRect().size.height / 2;
+    CCPoint center{p.x, p.y + lift(me)};
+    front->clear();
+    front->drawSegment({p.x + half, p.y - half}, {p.x + half, p.y + half}, 1.3f, GREEN);
+    if (s.trailTick >= 0 && s.tick > s.trailTick && std::abs(center.x - s.trail.x) < 60) {
         auto a = s.trail;
-        CCPoint q[4] = {{a.x, a.y - half}, {p.x, p.y - half}, {p.x, p.y + half}, {a.x, a.y + half}};
-        trail->drawPolygon(q, 4, {0.2f, 0.9f, 0.3f, 0.3f}, 0, {0, 0, 0, 0});
-        trail->drawSegment(q[0], q[1], 0.9f, {0.25f, 0.95f, 0.35f, 1.f});
-        trail->drawSegment(q[3], q[2], 0.9f, {0.25f, 0.95f, 0.35f, 1.f});
-        trail->drawSegment(a, p, 0.6f, {1, 1, 1, 1});
+        if (green->points.empty()) green->add(a.x, a.y - half, a.y + half);
+        green->add(center.x, center.y - half, center.y + half);
+        trail->drawSegment({a.x, a.y - half}, {center.x, center.y - half}, 1.3f, GREEN);
+        trail->drawSegment({a.x, a.y + half}, {center.x, center.y + half}, 1.3f, GREEN);
+        trail->drawSegment(a, center, 0.6f, {1, 1, 1, 1});
     }
-    // punto lleno al apretar, hueco al soltar (en cualquier modo)
+    // circulo lleno al apretar, hueco al soltar
     for (auto const& in : s.queue) {
         if (in.time <= s.trailTick || in.time > s.tick || !in.p1) continue;
-        if (in.down) trail->drawDot(p, 4.f, {1, 1, 1, 1});
-        else trail->drawCircle(p, 4.f, {0, 0, 0, 0}, 1.2f, {1, 1, 1, 1}, 24);
+        if (in.down) trail->drawDot(center, 3.5f, {1, 1, 1, 1});
+        else trail->drawCircle(center, 3.5f, {0, 0, 0, 0}, 1.f, {1, 1, 1, 1}, 24);
     }
-    s.trail = p;
+    s.trail = center;
     s.trailTick = s.tick;
 
     if (!layer->m_uiLayer) return;
@@ -194,10 +247,9 @@ void projFrame(GJBaseGameLayer* layer) {
     int count[12] = {};
     for (auto const& r : s.results) {
         int t = tierOf(r.window);
-        if (r.valid() && r.time <= s.tick && t >= 0 && t < 12) ++count[t];
+        if (shownResult(r) && r.time <= s.tick && t < 12) ++count[t];
     }
-    auto win = CCDirector::get()->getWinSize();
-    float y = win.height - 4;
+    float y = CCDirector::get()->getWinSize().height - 4;
     for (int i = 11; i >= 0; --i) {
         auto label = static_cast<CCLabelBMFont*>(hud->getChildByTag(i));
         bool on = i < tiers() && bands()[i].on;

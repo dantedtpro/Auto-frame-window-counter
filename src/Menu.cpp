@@ -30,6 +30,7 @@ class MenuPopup : public Popup {
     std::string m_query, m_inUse;
     CCNode* m_rows = nullptr;
     size_t m_macroPage = 0, m_optPage = 0, m_clickPage = 0;
+    size_t m_analysisPage = 0;
 
     CCMenuItemSpriteExtra* button(CCMenu* menu, std::string const& text, CCPoint pos, float maxWidth,
                                   geode::Function<void()> action, char const* texture = "GJ_button_01.png") {
@@ -74,9 +75,9 @@ class MenuPopup : public Popup {
 
     void drawTabs() {
         m_tabs->removeAllChildren();
-        char const* names[] = {"Home", "Macros", "Clicks", "Heatmap", "Train", "Bands", "Modes", "Options"};
-        for (int i = 0; i < 8; ++i)
-            button(m_tabs, names[i], {58.f, 230.f - i * 30.f}, 92.f, [this, i] { s_tab = i; later(); },
+        char const* names[] = {"Home", "Macros", "Analysis", "Clicks", "Heatmap", "Train", "Bands", "Modes", "Options"};
+        for (int i = 0; i < 9; ++i)
+            button(m_tabs, names[i], {58.f, 232.f - i * 27.f}, 92.f, [this, i] { s_tab = i; later(); },
                 i == s_tab ? "GJ_button_02.png" : "GJ_button_04.png");
     }
 
@@ -94,12 +95,13 @@ class MenuPopup : public Popup {
         m_page->addChild(m_menu, 2);
         switch (s_tab) {
             case 1: macros(); break;
-            case 2: clicks(); break;
-            case 3: heatmap(); break;
-            case 4: train(); break;
-            case 5: bandsPage(); break;
-            case 6: modes(); break;
-            case 7: options(); break;
+            case 2: analyses(); break;
+            case 3: clicks(); break;
+            case 4: heatmap(); break;
+            case 5: train(); break;
+            case 6: bandsPage(); break;
+            case 7: modes(); break;
+            case 8: options(); break;
             default: home();
         }
     }
@@ -117,7 +119,7 @@ class MenuPopup : public Popup {
         double hardest = 0;
         std::vector<int> counts(tiers()); int valid = 0, perfects = 0;
         for (auto const& r : results) {
-            if (!r.valid()) continue;
+            if (!shownResult(r)) continue;
             ++valid;
             if (int t = tierOf(r.window); t >= 0) ++counts[t];
             if (r.window <= Mod::get()->getSettingValue<double>("perfect")) ++perfects;
@@ -145,7 +147,9 @@ class MenuPopup : public Popup {
             label(tierShort(t), {x, 160.f}, 0.28f, tierColor(t), step - 6);
             label(std::to_string(counts[t]), {x, 142.f}, 0.45f, tierColor(t), step - 6);
         }
-        button(m_menu, "Analyze", {170.f, 100.f}, 100.f, [this] { run(toggleAnalysis); });
+        auto layer = activeLayer();
+        bool resume = layer && canResume(layer->m_level, state().last);
+        button(m_menu, resume ? "Continue analysis" : "Analyze", {170.f, 100.f}, 100.f, [this] { run(toggleAnalysis); });
         button(m_menu, "Replay", {280.f, 100.f}, 100.f, [this] { run(togglePlayback); });
         button(m_menu, "Record video", {390.f, 100.f}, 100.f, [this] { run(recordVideo); });
         button(m_menu, "Report", {170.f, 62.f}, 100.f, [] { exportReport(); }, "GJ_button_04.png");
@@ -367,6 +371,28 @@ class MenuPopup : public Popup {
             for (int c = 0; c < 5; ++c) label(cells[c], {x[c], y}, 0.38f, color, 58.f);
         }
         if (!row) label("Analyze the level first", {CX, 135.f}, 0.45f);
+    }
+
+    void analyses() {
+        auto list = listAnalyses();
+        if (list.empty()) return (void) label("Finished analyses show up here", {CX, 135.f}, 0.45f);
+        constexpr size_t ROWS = 7;
+        size_t pages = (list.size() + ROWS - 1) / ROWS;
+        m_analysisPage = std::min(m_analysisPage, pages - 1);
+        label("Load one into this level (or a copy of it)", {CX, 240.f}, 0.33f, {170, 200, 255});
+        for (size_t row = 0; row < ROWS && m_analysisPage * ROWS + row < list.size(); ++row) {
+            auto path = list[m_analysisPage * ROWS + row];
+            auto name = utf(path.stem());
+            if (auto cut = name.rfind(' '); cut != std::string::npos) name.resize(cut); // sin la marca de tiempo
+            float y = 214.f - row * 25.f;
+            label(fmt::format("{}. {}", m_analysisPage * ROWS + row + 1, name), {122.f, y}, 0.4f, {255, 255, 255}, 250.f, 0.f);
+            button(m_menu, "Load", {415.f, y}, 48.f, [path] {
+                Notification::create(useAnalysis(path) ? "Analysis loaded" : "Could not load it", NotificationIcon::Info)->show();
+            });
+        }
+        button(m_menu, "<", {240.f, 28.f}, 26.f, [this] { if (m_analysisPage) --m_analysisPage; later(); });
+        label(fmt::format("{}/{}", m_analysisPage + 1, pages), {CX, 28.f}, 0.32f);
+        button(m_menu, ">", {320.f, 28.f}, 26.f, [this] { ++m_analysisPage; later(); });
     }
 
     void changed() { saveBands(); state().markersDirty = true; later(); }

@@ -25,6 +25,7 @@ class $modify(GJBaseGameLayer) {
         auto& intro = afw::state().introLeft;
         if (intro > 0 && afw::activeLayer() == this) {
             intro -= afw::recording() ? 1.f / afw::videoFps() : dt; // en video cuenta por cuadro grabado
+            if (intro <= 0 && afw::state().mode == afw::Mode::Play) afw::playSong();
         } else if (!afw::busy() || afw::activeLayer() != this) {
             GJBaseGameLayer::update(dt);
         } else {
@@ -192,6 +193,7 @@ class $modify(PlayLayer) {
     void updateVisibility(float dt) {
         if (afw::state().mode == afw::Mode::Analyze && afw::state().hidden) return;
         PlayLayer::updateVisibility(dt);
+        if (afw::state().projection) afw::projHide();
     }
 
     void updateProgressbar() {
@@ -199,7 +201,7 @@ class $modify(PlayLayer) {
     }
 
     void startMusic() {
-        if (!afw::busy()) PlayLayer::startMusic();
+        if (!afw::busy() || afw::state().allowMusic) PlayLayer::startMusic();
     }
 
     void onQuit() {

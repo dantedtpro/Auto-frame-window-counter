@@ -20,9 +20,8 @@ template <class T> static T setting(char const* key) { return Mod::get()->getSet
 static bool passed(Result const& r) { return r.time <= state().tick; }
 
 static bool listed(Result const& r) {
-    if (!r.valid()) return false; // los releases solo estan si se midieron
     int t = tierOf(r.window);
-    return t >= 0 && t < 12 && bands()[t].on;
+    return shownResult(r) && t < 12 && bands()[t].on;
 }
 
 static bool watching() {
@@ -74,11 +73,14 @@ static void drawMarkers(GJBaseGameLayer* layer) {
         auto c = r.valid() ? tierColor(tierOf(r.window)) : ccColor3B{160, 160, 160};
         auto one = CCNode::create();
         one->setTag(static_cast<int>(r.time)); // para mostrarlo recien al pasar
-        if (auto ring = CCSprite::create("ring.png"_spr)) {
-            ring->setScale(26.f / ring->getContentWidth());
-            ring->setColor(c);
-            ring->setPosition({r.x, r.y});
-            one->addChild(ring);
+        for (auto at : {CCPoint{r.x, r.y}, CCPoint{r.x2, r.y2}}) { // en dual, un aro por jugador (cuenta una vez)
+            if (at.x == 0 && at.y == 0) continue;
+            if (auto ring = CCSprite::create("ring.png"_spr)) {
+                ring->setScale(26.f / ring->getContentWidth());
+                ring->setColor(c);
+                ring->setPosition(at);
+                one->addChild(ring);
+            }
         }
         auto label = CCLabelBMFont::create(!r.valid() ? "?" : fmt::format("{}{}{}", r.stale ? "~" : "",
             r.fine ? fmt::format("{:.2f}", r.window) : fmt::format("{:.3g}", r.window), r.tag).c_str(), "bigFont.fnt");
@@ -383,6 +385,7 @@ void showProjectionCard(GJBaseGameLayer* layer) {
         y -= win.height * 0.12f;
     }
     parent->addChild(card, 2000);
+    if (state().mode == Mode::Play) stopSong();
     state().introLeft = static_cast<float>(std::max(3.0, setting<double>("intro-seconds")));
 }
 
@@ -404,7 +407,7 @@ void showIntro(GJBaseGameLayer* layer) {
     };
     float h = win.height, left = win.width * 0.03f, lw = win.width * 0.5f;
     auto title = setting<std::string>("intro-title");
-    auto sub = setting<int64_t>("max-window");
+    auto sub = measureLimit();
     auto mode = setting<std::string>("subframe");
     int div = mode == "1/2" ? 2 : mode == "1/4" ? 4 : mode == "1/8" ? 8 : mode == "1/16" ? 16 : 1;
     line(title.empty() ? std::string(layer->m_level->m_levelName) : title, left, h * 0.80f, 0.9f, 0, {255, 255, 255}, lw);
@@ -429,6 +432,7 @@ void showIntro(GJBaseGameLayer* layer) {
         }
     }
     parent->addChild(card, 2000);
+    if (state().mode == Mode::Play) stopSong();
     s.introLeft = static_cast<float>(setting<double>("intro-seconds"));
 }
 

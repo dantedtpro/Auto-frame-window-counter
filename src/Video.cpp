@@ -14,7 +14,8 @@ struct Video {
     Ref<CCRenderTexture> target;
     std::vector<uint8_t> pixels;
     int width = 0, height = 0, fps = 60;
-    double intro = 0, songStart = 0;
+    double songStart = 0;
+    std::vector<int> starts; // ms en los que arranca la cancion
     long frames = 0;
     std::vector<std::pair<int, std::string>> sounds; // {ms, archivo}
     std::filesystem::path out, song;
@@ -30,6 +31,9 @@ void say(std::string const& text) { Notification::create(text, NotificationIcon:
 } // namespace
 
 bool recording() { return v.pipe != nullptr; }
+void videoMusic() {
+    if (v.pipe) v.starts.push_back(static_cast<int>(v.frames * 1000 / v.fps));
+}
 void videoSound(std::string const& file) {
     if (v.pipe) v.sounds.push_back({static_cast<int>(v.frames * 1000 / v.fps), file});
 }
@@ -75,16 +79,16 @@ void recordVideo() {
     v.song = level->m_songID > 0 ? std::filesystem::path(std::string(MusicDownloadManager::sharedState()->pathForSong(level->m_songID)))
         : std::filesystem::path(std::string(CCFileUtils::get()->fullPathForFilename(level->getAudioFileName().c_str(), false)));
     v.songStart = pl->m_levelSettings->m_songOffset;
-    v.intro = 0;
+    v.starts.clear();
     v.frames = 0;
     v.sounds.clear();
 
     togglePlayback(); // arranca el replay; showIntro pone introLeft si esta activada
     if (state().mode != Mode::Play) return (void) _pclose(std::exchange(v.pipe, nullptr));
     if (Mod::get()->getSettingValue<bool>("intro")) {
-        v.intro = state().introLeft;
-        captureFrame(static_cast<int>(v.intro * v.fps));
+        captureFrame(static_cast<int>(state().introLeft * v.fps));
         state().introLeft = 0;
+        playSong();
     }
 #else
     say("Recording works on Windows only");
@@ -107,9 +111,18 @@ void finishVideo() {
         int index = 1, parts = 0;
         if (song) {
             inputs += fmt::format(" -ss {} -i \"{}\"", v.songStart, v.song.string());
-            filter += fmt::format("[{}:a]adelay={}:all=1,apad[song];", index++, static_cast<int>(v.intro * 1000));
-            mix += "[song]";
-            ++parts;
+            if (v.starts.empty()) v.starts.push_back(0);
+            filter += fmt::format("[{}:a]asplit={}", index, v.starts.size());
+            for (size_t i = 0; i < v.starts.size(); ++i) filter += fmt::format("[s{}]", i);
+            filter += ";";
+            for (size_t i = 0; i < v.starts.size(); ++i) { // cada tramo corta cuando empieza el siguiente
+                auto trim = i + 1 < v.starts.size() ? fmt::format("atrim=end={},", (v.starts[i + 1] - v.starts[i]) / 1000.0)
+                                                    : std::string();
+                filter += fmt::format("[s{0}]{1}adelay={2}:all=1[m{0}];", i, trim, v.starts[i]);
+                mix += fmt::format("[m{}]", i);
+                ++parts;
+            }
+            ++index;
         }
         std::map<std::string, std::vector<int>> byFile;
         for (auto const& [ms, file] : v.sounds) byFile[file].push_back(ms);

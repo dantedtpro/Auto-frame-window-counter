@@ -26,7 +26,7 @@ bool enabled() {
 int wanted() {
     auto& s = state();
     auto const& in = s.macro.inputs;
-    int t = static_cast<int>(in[s.index].time) - static_cast<int>(Mod::get()->getSettingValue<int64_t>("max-window")) - 30;
+    int t = static_cast<int>(in[s.index].time) - measureLimit() - 30;
     for (size_t i = s.index; i-- > 0;) {
         if (in[i].time > t || !in[i].down) continue;
         bool released = false;

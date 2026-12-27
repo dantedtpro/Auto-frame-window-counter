@@ -45,11 +45,26 @@ void resetBands() { bands() = defaults(); saveBands(); }
 
 int tiers() { return static_cast<int>(bands().size()); }
 
+static double top() {
+    double value = 0;
+    for (auto const& band : bands()) value = std::max(value, band.hi);
+    return value;
+}
+
 int tierOf(double window) {
     auto const& list = bands();
+    double const last = top(); // la banda mas alta incluye su limite (12-14 muestra el 14)
     for (size_t i = 0; i < list.size(); ++i)
-        if (window >= list[i].lo && window < list[i].hi) return static_cast<int>(i);
+        if (window >= list[i].lo && (window < list[i].hi || (list[i].hi == last && window <= last + 0.001)))
+            return static_cast<int>(i);
     return -1;
+}
+
+// hasta donde se mide: el final de la ultima banda, o "max window" si es abierta (10+)
+int measureLimit() {
+    double const last = top();
+    return last < 999 ? std::max(1, static_cast<int>(last + 0.001))
+                      : static_cast<int>(Mod::get()->getSettingValue<int64_t>("max-window"));
 }
 
 std::string tierShort(int tier) {
@@ -60,6 +75,11 @@ std::string tierShort(int tier) {
 
 ccColor3B tierColor(int tier) {
     return tier < 0 || tier >= tiers() ? ccColor3B{255, 255, 255} : bands()[tier].color;
+}
+
+// fuera de la ultima banda (o cortado por "max window") no aparece
+bool shownResult(Result const& r) {
+    return r.valid() && r.tag != "+" && tierOf(r.window) >= 0; // "+" = paso el limite
 }
 
 std::string soundFile(double window) {
