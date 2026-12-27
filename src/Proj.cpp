@@ -1,5 +1,6 @@
 #include "Session.hpp"
 #include <Geode/binding/GameObject.hpp>
+#include <Geode/binding/FMODAudioEngine.hpp>
 #include <cstring>
 
 using namespace geode::prelude;
@@ -123,6 +124,8 @@ public:
 };
 
 std::vector<Ref<GameObject>> s_hidden; // decoracion escondida mientras se ven las proyecciones
+Ref<CCNode> s_back;
+double s_heard = -1;
 
 ccColor4F const BLUE{0.14f, 0.52f, 0.92f, 1.f}, RED{0.93f, 0.26f, 0.29f, 1.f}, GREEN{0.3f, 0.93f, 0.35f, 1.f};
 ccColor4F fade(ccColor4F c, float a) { return {c.r * 0.7f, c.g * 0.7f, c.b * 0.7f, a}; }
@@ -142,10 +145,13 @@ static CCNode* buildView(GJBaseGameLayer* layer) {
         o->setVisible(false);
         s_hidden.push_back(o);
     }
-    auto size = CCDirector::get()->getWinSize();
-    auto back = CCLayerColor::create({43, 50, 62, 255}, size.width, size.height);
-    back->setID("proj-back"_spr);
-    layer->addChild(back, layer->m_objectLayer->getZOrder() - 1);
+    auto parent = layer->m_objectLayer->getParent();
+    if (parent && Mod::get()->getSettingValue<bool>("projection-background")) {
+        auto size = CCDirector::get()->getWinSize();
+        s_back = CCLayerColor::create({43, 50, 62, 255}, size.width * 3, size.height * 3);
+        s_back->setPosition({-size.width, -size.height});
+        parent->addChild(s_back, layer->m_objectLayer->getZOrder() - 1); // detras del nivel, nunca encima
+    }
 
     auto root = CCNode::create();
     root->setID("projection"_spr);
@@ -183,6 +189,7 @@ static CCNode* buildView(GJBaseGameLayer* layer) {
     front->setID("front");
     root->addChild(front, 6);
     s.trailTick = -1;
+    s_heard = -1;
     layer->m_objectLayer->addChild(root, -1); // debajo de los objetos y del jugador
     return root;
 }
@@ -193,7 +200,8 @@ void projRemove(GJBaseGameLayer* layer) {
         o->setVisible(true);
     }
     s_hidden.clear();
-    if (auto old = layer->getChildByID("proj-back"_spr)) old->removeFromParent();
+    if (s_back) s_back->removeFromParent();
+    s_back = nullptr;
     if (auto old = layer->m_objectLayer->getChildByID("projection"_spr)) old->removeFromParent();
     if (layer->m_uiLayer)
         if (auto old = layer->m_uiLayer->getChildByID("proj-hud"_spr)) old->removeFromParent();
@@ -248,6 +256,16 @@ void projFrame(GJBaseGameLayer* layer) {
     for (auto const& r : s.results) {
         int t = tierOf(r.window);
         if (shownResult(r) && r.time <= s.tick && t < 12) ++count[t];
+    }
+    for (auto const& r : s.results) {
+        if (!shownResult(r) || r.time > s.tick || r.time <= s_heard) continue;
+        s_heard = r.time;
+        if (s.tick - r.time < 60 && Mod::get()->getSettingValue<bool>("window-sound")) {
+            auto file = soundFile(r.window);
+            FMODAudioEngine::sharedEngine()->playEffect(file, 1.f, 0.f,
+                static_cast<float>(Mod::get()->getSettingValue<double>("sound-volume")));
+            videoSound(file);
+        }
     }
     float y = CCDirector::get()->getWinSize().height - 4;
     for (int i = 11; i >= 0; --i) {

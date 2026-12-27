@@ -5,7 +5,7 @@
   },
   "id": "dantedtpro.auto-frame-window",
   "name": "Auto Frame Window Counter",
-  "version": "v1.19.2",
+  "version": "v1.20.0",
   "developer": "dantedtpro",
   "description": "Measures frame windows by replaying your run or a macro. For practice and analysis only.",
   "settings": {
@@ -103,10 +103,10 @@
       "name": "Measure releases",
       "description": "Which releases get a window. Ship, wave, robot is where letting go matters.",
       "type": "string",
-      "default": "Ship, wave, robot",
+      "default": "Ship, wave, robot, swing",
       "one-of": [
         "Off",
-        "Ship, wave, robot",
+        "Ship, wave, robot, swing",
         "All"
       ]
     },
@@ -133,6 +133,12 @@
     "done-sound": {
       "name": "Sound when finished",
       "description": "Plays a sound when an analysis ends.",
+      "type": "bool",
+      "default": true
+    },
+    "projection-background": {
+      "name": "Projections: plain background",
+      "description": "Dark background behind the level during projections. Turn off if something looks covered.",
       "type": "bool",
       "default": true
     },

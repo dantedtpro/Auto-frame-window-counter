@@ -280,7 +280,7 @@ static bool prepare() {
     auto const& in = s.macro.inputs;
     auto releaseMode = Mod::get()->getSettingValue<std::string>("release-mode");
     auto skip = [&](Input const& i) {
-        if (!i.down && (releaseMode == "Off" || (releaseMode == "Ship, wave, robot" && !i.hold))) return true;
+        if (!i.down && (releaseMode == "Off" || (releaseMode == "Ship, wave, robot, swing" && !i.hold))) return true;
         return !s.targets.empty() && std::none_of(s.targets.begin(), s.targets.end(),
             [&](double t) { return std::abs(t - i.time) < 0.01; });
     };
@@ -869,6 +869,14 @@ static void finish(GJBaseGameLayer* layer) {
     s.full = false;
     s.targets.clear();
     std::stable_sort(s.results.begin(), s.results.end(), [](Result const& x, Result const& y) { return x.time < y.time; });
+    { // aclaraciones para el replay (no pisa las que ya salieron de mediciones)
+        std::vector<Fact> facts;
+        for (auto const& r : s.results)
+            facts.push_back({r.window, r.early, r.late, r.shift, r.gain, r.move, r.chainLo, r.chainHi, r.time, r.down, r.extra});
+        auto notes = extraNotes(facts);
+        for (size_t n = 0; n < s.results.size(); ++n)
+            if (s.results[n].note.empty() && shownResult(s.results[n])) s.results[n].note = notes[n];
+    }
     updatePrecision();
     if (s.quick) s.end = s.macro.end;
     s.savedHash = inEditor() ? s.seen : 0;
