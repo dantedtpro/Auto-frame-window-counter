@@ -5,7 +5,7 @@
   },
   "id": "dantedtpro.auto-frame-window",
   "name": "Auto Frame Window Counter",
-  "version": "v1.26.0",
+  "version": "v1.27.0",
   "developer": "dantedtpro",
   "description": "Measures frame windows by replaying your run or a macro. For practice and analysis only.",
   "settings": {
@@ -77,8 +77,8 @@
       "name": "Click checks"
     },
     "find-extra": {
-      "name": "Required clicks and buffers",
-      "description": "In Clicks, Skip means you can omit the press. Hold means you can keep holding the previous press. Buffer means you can press early and wait for the action. Each test uses a copy of the macro.",
+      "name": "Click, buffer and hold tests",
+      "description": "Required means omission kills. Route means omission changes the path. Skip means no motion change. Buffer means an early press can wait. Keep means hold the previous press. A short tap dies for Hold and changes the path for Length.",
       "type": "bool",
       "default": true
     },
@@ -340,7 +340,7 @@
     },
     "projections-in-replay": {
       "name": "Projections in replay",
-      "description": "Append Accurate Gaps and then Framegaps to replays and videos. Framegaps shows surviving hitboxes in green, failed paths in salmon, other areas in red and the actual path in blue.",
+      "description": "Append Projections and Frame Gaps to replays and videos. Compare early, late and failed input trajectories, then see the space covered by the hitboxes.",
       "type": "bool",
       "default": true
     },

@@ -79,8 +79,10 @@ class MenuPopup : public Popup {
         m_tabs->removeAllChildren();
         char const* names[] = {"Home", "Macros", "Analysis", "Clicks", "Heatmap", "Train", "Bands", "Modes", "Options"};
         for (int i = 0; i < 9; ++i)
-            button(m_tabs, names[i], {58.f, 232.f - i * 27.f}, 92.f, [this, i] { s_tab = i; m_categories = true; later(); },
-                i == s_tab ? "GJ_button_02.png" : "GJ_button_04.png");
+            tile(m_tabs,names[i],58.f,232.f-i*26.f,92.f,22.f,[this,i] {
+                s_tab=i; m_categories=true; later();
+            }, i==s_tab ? ccColor4B{33,125,104,255} : ccColor4B{23,36,54,240},
+               i==s_tab ? ccColor3B{255,255,255} : ccColor3B{190,214,236},.34f);
     }
 
     // rebuild next frame, so a button is never deleted while it runs
@@ -116,52 +118,95 @@ class MenuPopup : public Popup {
         action();
     }
 
+    // Fixed hit targets keep neighboring actions aligned even with long names.
+    void tile(CCMenu* menu, std::string const& text, float x, float y, float w, float height,
+              geode::Function<void()> action, ccColor4B bg, ccColor3B ink, float scale = .36f) {
+        auto face = CCNode::create();
+        face->setContentSize({w,height});
+        face->setAnchorPoint({.5f,.5f});
+        auto fill = CCLayerColor::create(bg,w,height);
+        face->addChild(fill);
+        auto title = CCLabelBMFont::create(text.c_str(),"bigFont.fnt");
+        title->limitLabelWidth(w-10.f,scale,.1f);
+        title->setPosition({w*.5f,height*.5f+1.f});
+        title->setColor(ink);
+        face->addChild(title,1);
+        auto item = CCMenuItemExt::createSpriteExtra(face,[action=std::move(action)](auto) mutable { action(); });
+        item->setPosition({x,y});
+        menu->addChild(item);
+    }
+
     void home() {
-        auto const& results = state().results;
-        double hardest = 0;
-        std::vector<int> counts(tiers()); int valid = 0, perfects = 0;
-        for (auto const& r : results) {
-            if (!shownResult(r)) continue;
-            ++valid;
-            if (int t = tierOf(r.window); t >= 0) ++counts[t];
-            if (r.window <= Mod::get()->getSettingValue<double>("perfect")) ++perfects;
-            if (hardest == 0 || r.window < hardest) hardest = r.window;
-        }
-        bool done = state().lstar > 0;
-        for (int i = 0; i < 2; ++i) {
-            float x = i ? 364.f : 196.f;
-            auto card = CCLayerColor::create({0, 0, 0, 110}, 158.f, 46.f);
-            card->setPosition({x - 79.f, 200.f});
-            m_page->addChild(card, -1);
-            label(i ? "Linked L*" : "L*", {x, 236.f}, 0.35f, {170, 200, 255}, 150.f);
-            label(done ? fmt::format("{:.2f}", i ? state().linked : state().lstar) : "-", {x, 214.f}, 0.75f,
-                i ? ccColor3B{130, 235, 160} : ccColor3B{255, 220, 110}, 150.f);
-        }
-        label(done ? fmt::format("{} clicks  |  hardest {:.3g}f  |  {} 1F windows", valid, hardest, perfects)
-                   : "Play the level once, or pick a file in Macros", {CX, 188.f}, 0.35f);
-        float step = 324.f / tiers();
-        for (int i = 0; i < tiers(); ++i) {
-            int t = tiers() - 1 - i;
-            float x = 118.f + step * (i + 0.5f);
-            auto chip = CCLayerColor::create({0, 0, 0, 100}, step - 4, 40.f);
-            chip->setPosition({x - (step - 4) / 2, 130.f});
-            m_page->addChild(chip, -1);
-            label(tierShort(t), {x, 160.f}, 0.28f, tierColor(t), step - 6);
-            label(std::to_string(counts[t]), {x, 142.f}, 0.45f, tierColor(t), step - 6);
-        }
+        auto& s = state();
         auto layer = activeLayer();
-        bool resume = layer && canResume(layer->m_level, state().last);
-        button(m_menu, resume ? "Continue analysis" : "Analyze", {170.f, 100.f}, 100.f, [this] { run(toggleAnalysis); });
-        button(m_menu, "Replay", {280.f, 100.f}, 100.f, [this] { run(togglePlayback); });
-        button(m_menu, "Record video", {390.f, 100.f}, 100.f, [this] { run(recordVideo); });
-        button(m_menu, "Optimize", {158.f, 62.f}, 76.f, [this] { run(optimizeMacro); });
-        button(m_menu, "Report", {240.f, 62.f}, 76.f, [] { exportReport(); }, "GJ_button_04.png");
-        button(m_menu, "Recalculate", {322.f, 62.f}, 76.f, [this] { run(reanalyze); }, "GJ_button_04.png");
-        button(m_menu, "Undo repair", {404.f, 62.f}, 76.f, [] { restoreMacro(); }, "GJ_button_04.png");
-        button(m_menu, "Quick check", {158.f, 30.f}, 76.f, [this] { run(quickAnalysis); });
-        button(m_menu, "Projections", {240.f, 30.f}, 76.f, [this] { run(projectionReplay); });
-        button(m_menu, "Framegaps", {322.f, 30.f}, 76.f, [this] { run(framegapsReplay); });
-        button(m_menu, "All settings", {404.f, 30.f}, 76.f, [] { openSettingsPopup(Mod::get()); }, "GJ_button_05.png");
+        bool editor = inEditor();
+        bool resume = layer && canResume(layer->m_level,s.last);
+        ccColor3B const white{242,248,255}, muted{164,194,221}, mint{113,241,199};
+        ccColor4B const dark{32,47,68,255}, blue{42,89,150,255};
+        auto panel = [&](float x,float y,float w,float height,ccColor4B color) {
+            auto n = CCLayerColor::create(color,w,height);
+            n->setPosition({x,y});
+            m_page->addChild(n,-1);
+        };
+        panel(112,12,336,240,{12,22,37,252});
+        int clicks=0, perfects=0;
+        double hardest=0, limit=Mod::get()->getSettingValue<double>("perfect");
+        std::vector<int> counts(tiers());
+        for (auto const& r:s.results) {
+            if (!shownResult(r)) continue;
+            int t=tierOf(r.window);
+            if (t>=0 && t<tiers()) ++counts[t];
+            if (!r.down) continue;
+            ++clicks;
+            if (r.window<=limit) ++perfects;
+            if (!hardest || r.window<hardest) hardest=r.window;
+        }
+        auto name = layer ? std::string(layer->m_level->m_levelName) : std::string();
+        label(name.empty() ? "Current level" : name,{122,238},.44f,white,182,0);
+        label(s.results.empty() ? "No analysis" : fmt::format("L* {:.2f}   Linked {:.2f}",s.lstar,s.linked),
+              {438,238},.29f,mint,127,1);
+        label(s.results.empty() ? "Play once or select a run in Macros" :
+              fmt::format("{} clicks   /   {:.3g}f tightest   /   {} perfect",clicks,hardest,perfects),
+              {122,219},.32f,muted,315,0);
+        if (!s.results.empty()) {
+            float step=316.f/std::max(1,tiers());
+            for(int i=0; i<tiers(); ++i) {
+                int t=tiers()-1-i;
+                float x=122+i*step;
+                auto c=tierColor(t);
+                panel(x,183,step-2,25,dark);
+                panel(x,206,step-2,2,{c.r,c.g,c.b,255});
+                label(tierShort(t),{x+step*.5f-1,200},.24f,c,step-4);
+                label(std::to_string(counts[t]),{x+step*.5f-1,189},.31f,white,step-4);
+            }
+        } else {
+            panel(122,183,316,25,dark);
+            label("Analyze a run to see its timing windows",{CX,195},.32f,muted,304);
+        }
+        tile(m_menu,resume?"Continue analysis":"Analyze",199,160,154,31,
+            [this]{run(toggleAnalysis);},{35,138,108,255},white,.47f);
+        tile(m_menu,"Replay",361,160,154,31,[this]{run(togglePlayback);},blue,white,.47f);
+        label(editor?"Editor":"Inspect the run",{122,132},.29f,mint,200,0);
+        if (editor) {
+            tile(m_menu,"Update windows",199,111,154,24,[this]{run(reanalyze);},dark,white);
+            tile(m_menu,"Undo repair",361,111,154,24,[]{restoreMacro();},dark,white);
+        } else {
+            tile(m_menu,"Projections",199,111,154,24,[this]{run(projectionReplay);},dark,{98,226,255});
+            tile(m_menu,"Frame Gaps",361,111,154,24,[this]{run(framegapsReplay);},dark,{132,244,159});
+        }
+        label(editor?"Analysis tools":"Tools and export",{122,87},.29f,mint,200,0);
+        tile(m_menu,editor?"Clicks":"Optimize",172,67,100,22,[this]{
+            if(inEditor()) { s_tab=3; later(); } else run(optimizeMacro);
+        },dark,white,.32f);
+        tile(m_menu,"Report",280,67,100,22,[]{exportReport();},dark,white,.32f);
+        tile(m_menu,editor?"Bands":"Record video",388,67,100,22,[this]{
+            if(inEditor()) { s_tab=6; later(); } else run(recordVideo);
+        },dark,white,.32f);
+        panel(122,47,316,1,{57,77,96,255});
+        tile(m_menu,editor?"Macros":"Quick check",199,31,154,20,[this]{
+            if(inEditor()) { s_tab=1; later(); } else run(quickAnalysis);
+        },dark,muted,.30f);
+        tile(m_menu,"Geode settings",361,31,154,20,[]{openSettingsPopup(Mod::get());},dark,muted,.30f);
     }
 
     void refreshMacros() {
@@ -265,7 +310,7 @@ class MenuPopup : public Popup {
         constexpr size_t ROWS = 6;
         size_t pages = (list.size() + ROWS - 1) / ROWS;
         m_clickPage = std::min(m_clickPage, pages - 1);
-        label("Skip = omit    Hold = keep holding    Buffer = press early", {CX, 242.f}, 0.3f, {170, 200, 255});
+        label("Route = path changes    Keep = hold prior    Hold = tap fails    Length = tap changes path", {CX, 242.f}, 0.3f, {170, 200, 255});
         float const x[] = {140.f, 190.f, 245.f, 300.f, 345.f, 405.f};
         char const* head[] = {"At", "Input", "Window", "Early", "Late", "Check"};
         for (int c = 0; c < 6; ++c) label(head[c], {x[c], 222.f}, 0.32f, {255, 210, 90}, 50.f);
@@ -275,15 +320,13 @@ class MenuPopup : public Popup {
             auto const& r = list[i];
             float y = 200.f - row * 26.f;
             auto color = tierColor(tierOf(r.window));
-            std::string note = r.stale ? "Outdated" : !r.down ? "" : !r.checked ? "Untested"
-                : r.joined ? "Hold"
-                : r.extra ? "Skip" : "Required";
+            std::string note = r.classification();
             std::string detail = r.shift != 0 ? fmt::format("Moved {:+.3g}f", r.shift) : r.chainLo >= 0
                 ? fmt::format("Next {:.3g}-{:.3g}f", r.chainLo, r.chainHi) : "";
             if (!r.stale && !detail.empty())
                 label(detail, {284.f, y-10.f}, .23f, {175,205,245}, 145.f);
-            if (r.buffered && !r.stale && !r.joined)
-                label("Buffer", {405.f,y-10.f}, .26f, {110,255,170}, 68.f);
+            auto traits = r.traits();
+            if (!traits.empty()) label(traits, {400.f,y-10.f}, .25f, {110,255,170}, 82.f);
             std::string cells[] = {fmt::format("{:.1f}%", state().end > 0 ? r.time * 100.0 / state().end : 0.0),
                 std::string(r.down ? "press" : "release") + (r.p1 ? "" : " P2"),
                 (r.fine ? fmt::format("{:.2f}", r.window) : fmt::format("{:.3g}", r.window)) + r.tag + "f", fmt::format("{:.3g}", r.early),

@@ -18,7 +18,7 @@ int main() {
     for(int early=0;early<16;++early) for(int late=0;late<16;++late) {
         candidates(choices,early,late,false);
         candidates(choices,early,late,true);
-        assert(choices.size()<=7 && choices.size()==std::set<int>(choices.begin(),choices.end()).size());
+        assert(choices.front()==0 && choices.size()<=8 && choices.size()==std::set<int>(choices.begin(),choices.end()).size());
         for(auto x:choices) assert(x>=-early && x<=late);
     }
     std::vector<Input> run{{120},{200,1,true,false},{300},{355,1,true,false}};

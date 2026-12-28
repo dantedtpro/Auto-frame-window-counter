@@ -14,7 +14,7 @@ SECTIONS=[
  F("cbf-up-to","CBF decimals up to (frames)",2,1,20,1,"With CBF decimals on, only windows of this size or smaller are measured again in fractions. Bigger windows stay in whole frames, which is much faster."),
  F("perfect","Frame perfect limit (f)",1.0,0.0625,4,0.25,"Windows up to this size count as frame perfects.")]),
 ("Click checks",[
- B("find-extra","Required clicks and buffers",True,"In Clicks, Skip means you can omit the press. Hold means you can keep holding the previous press. Buffer means you can press early and wait for the action. Each test uses a copy of the macro."),
+ B("find-extra","Click, buffer and hold tests",True,"Required means omission kills. Route means omission changes the path. Skip means no motion change. Buffer means an early press can wait. Keep means hold the previous press. A short tap dies for Hold and changes the path for Length."),
  B("weird-patterns","Analyze timing patterns",True,"Measure the next window after early, middle and late presses. Test more positions when the results vary. Turn on Show variation notes to see the findings in replay."),
  B("route","Easiest route",False,"Tries each click early and late to see if the next window gets bigger. Slow."),
  B("chain","Chained windows",False,"Shows the range of the next window depending on where you hit the current click. Slow."),
@@ -55,7 +55,7 @@ SECTIONS=[
  S("precision-shows","Bottom number","Level shows the precision of the whole level. Running shows the precision of the clicks passed so far.","Level",["Level","Running"])]),
 ("Replay and sound",[
  B("auto-replay","Replay when finished",True,"When an analysis ends in play mode, the run is replayed right away with its frame windows."),
- B("projections-in-replay","Projections in replay",True,"Append Accurate Gaps and then Framegaps to replays and videos. Framegaps shows surviving hitboxes in green, failed paths in salmon, other areas in red and the actual path in blue."),
+ B("projections-in-replay","Projections in replay",True,"Append Projections and Frame Gaps to replays and videos. Compare early, late and failed input trajectories, then see the space covered by the hitboxes."),
  B("projection-background","Plain projection background",True,"Dark background behind the level during projections. Turn off if something looks covered."),
  B("markers","Replay and editor rings",True,"Show window numbers at the click positions during replays and in the editor with Windows on. Hidden during normal attempts and projections."),
  B("rings-after-pass","Reveal rings on click",True,"On reveals each ring when the replay reaches that click. Off shows all rings from the start."),
@@ -89,7 +89,7 @@ KEYS=[("key-analyze","Analyze / cancel","F6","gameplay","Starts or cancels the a
  ("key-recalc","Recalculate outdated","F9","editor","Measures again the clicks affected by your edits."),
  ("key-video","Record video / cancel","F10","gameplay","Records the replay to MP4. Needs ffmpeg.exe.")]
 m=json.load(open('mod.json'))
-m['version']='v1.26.0'
+m['version']='v1.27.0'
 m['description']="Measures frame windows by replaying your run or a macro. For practice and analysis only."
 st={}
 for n,(sec,opts) in enumerate(SECTIONS):

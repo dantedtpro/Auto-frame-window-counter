@@ -11,6 +11,10 @@ int main() {
     assert(earlyHold(run,3)==0);
     run[3].button=2;
     assert(earlyHold(run,3)==0);
+    assert(shorterRelease(3,7,1)==4);
+    assert(shorterRelease(3,4,1)==0);
+    assert(shorterRelease(3,3.5,8)==3.125);
+    assert(shorterRelease(3,3.125,8)==0);
     BufferCheck b;
     b.start=8;
     b.omitted(10,true);

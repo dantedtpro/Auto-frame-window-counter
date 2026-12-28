@@ -200,7 +200,10 @@ void restart() {
 static void beginBusy(Mode mode) {
     auto& s = state();
     if (mode == Mode::Analyze) {
+        s.cache = {};
         s.measured.clear();
+        s.referenceThrough=-1;
+        s.timingSettings=false;
         s.probes.clear();
         s.probeAt = 0;
         auto audio = FMODAudioEngine::sharedEngine();
@@ -235,6 +238,7 @@ void stopBusy(char const* msg) {
     if (!s.targets.empty()) { s.results = s.old; s.targets.clear(); } // recalculo cancelado
     if (s.mode == Mode::Analyze && s.full && s.phase != 6) // quedo a medias: se puede continuar
         if (auto layer = activeLayer()) saveResume(layer->m_level);
+    s.cache = {};
     s.full = false;
     if (s.quick) s.end = s.macro.end;
     s.quick = false;
@@ -335,11 +339,10 @@ static void makeSearch(size_t index) {
     auto const& in = s.macro.inputs;
     auto const& me = in[index];
     double prev = 0, after = s.macro.end;
-    for (size_t i = 0; i < in.size(); ++i) {
-        if (i == index || in[i].p1 != me.p1 || in[i].button != me.button) continue;
-        if (i < index) prev = in[i].time;
-        else if (!me.down || in[i].down) { after = in[i].time; break; } // un press llega hasta el proximo press
-    }
+    auto before = opt::neighbor(in,index,-1);
+    if (before < in.size()) prev = in[before].time;
+    auto next = me.down ? find(index,true) : opt::neighbor(in,index,1);
+    if (next < in.size()) after = in[next].time;
     auto precision = Mod::get()->getSettingValue<std::string>("precision");
     auto mode = precision == "Fast" ? Precision::Fast
               : precision == "Max" ? Precision::Max : Precision::Normal;
@@ -363,22 +366,28 @@ static int deadline() {
     auto& s = state();
     int last = s.macro.completed ? s.macro.end : s.macro.end - 1;
     if (s.phase == 4 && s.quick) return std::min(s.end, last);
-    if (s.phase >= 4 && s.phase != 8) return last;
+    if (s.phase >= 4 && s.phase != 8 && s.phase != 10) return last;
     if (s.phase == 3) return std::min(s.goal, last);
     auto const& in = s.macro.inputs;
-    bool untilNext = Mod::get()->getSettingValue<bool>("until-next");
-    int extra = static_cast<int>(Mod::get()->getSettingValue<int64_t>("survive-frames"));
+    if(!s.timingSettings) {
+        auto mod=Mod::get();
+        s.untilNext=mod->getSettingValue<bool>("until-next");
+        s.surviveFrames=static_cast<int>(mod->getSettingValue<int64_t>("survive-frames"));
+        s.marginFrames=static_cast<int>(mod->getSettingValue<int64_t>("margin-frames"));
+        s.timingSettings=true;
+    }
+    int extra=s.surviveFrames;
     size_t i = s.phase == 2 ? s.follow : s.index;
     double from = in[i].time;
-    if (s.phase == 1 || s.phase == 8) {
+    if (s.phase == 1 || s.phase == 8 || s.phase == 10) {
         size_t n = find(s.index, true);
         from = n < in.size() ? in[n].time : s.macro.end;
-    } else if (untilNext) {
+    } else if (s.untilNext) {
         size_t n = i + 1;
         while (n < in.size() && !in[n].down) ++n;
         if (n < in.size()) {
             from = in[n].time;
-            extra = in[i].fly ? 1 : static_cast<int>(Mod::get()->getSettingValue<int64_t>("margin-frames"));
+            extra = in[i].fly ? 1 : s.marginFrames;
         }
     }
     int target = static_cast<int>(from) + extra;
@@ -406,10 +415,12 @@ static void afterAlign() {
 static void launch() {
     auto& s = state();
     ++s.trials;
-    s.queue = s.macro.inputs;
     if (s.phase == 0 && !fastChecking() && s.probeAt < s.probes.size() &&
         (s.index >= s.macro.inputs.size() || s.probes[s.probeAt].press <= s.macro.inputs[s.index].time))
         s.phase = 7;
+    bool timing = (s.phase == 0 || s.phase == 2) && !fastChecking();
+    s.centeredRoute = s.phase == 2 && s.cands[s.counts.size()] == 0;
+    s.cache.begin(s.macro.inputs,s.queue,timing);
     if (s.phase == 7) {
         auto const& probe = s.probes[s.probeAt];
         s.queue.push_back({static_cast<double>(probe.press), 1, true, true});
@@ -423,6 +434,7 @@ static void launch() {
     s.trialEnd = deadline();
     if (s.phase == 6) shiftMacro(s.queue, ALIGN[s.align]);
     auto shift = [&](size_t i, int units) {
+        s.cache.touch(i);
         auto& t = s.queue[i].time;
         t = std::max(0.0, t + static_cast<double>(units) / s.div);
     };
@@ -431,6 +443,7 @@ static void launch() {
         size_t release = s.macro.inputs[i].down ? find(i, false) : s.queue.size();
         shift(i, units);
         if (release >= s.queue.size()) return;
+        s.cache.touch(release);
         double hold = s.macro.inputs[release].time - s.macro.inputs[i].time;
         if (!s.macro.inputs[release].hold) {
             shift(release, units);
@@ -467,6 +480,15 @@ static void launch() {
                 s.queue[release].time = f.kind == 2 ? s.queue[s.culprit].time + 1 : s.queue[release].time + f.release;
         }
     }
+    if (s.phase == 10) {
+        if (s.shortened < s.queue.size()) s.queue[s.shortened].time = s.tapEnd;
+        else {
+            auto up=s.queue[s.index];
+            up.down=false;
+            up.time=s.tapEnd;
+            s.queue.push_back(up);
+        }
+    }
     if (s.phase == 8) {
         if (s.buffer.joining) {
             s.queue.erase(s.queue.begin() + s.index);
@@ -482,6 +504,31 @@ static void launch() {
         s.queue.erase(s.queue.begin() + s.index);
     }
     double base = s.index < s.macro.inputs.size() ? s.macro.inputs[s.index].time : 0;
+    if (timing) {
+        if(s.phase==2) base = s.macro.inputs[s.follow].time;
+        bool allow = !s.quick && !s.adapt && s.search->offset != 0 &&
+                     (s.phase == 0 || s.centeredRoute);
+        s.settle = s.cache.finish(s.macro.inputs,s.queue,base,s.trialEnd,allow);
+        // Unedited note anchors already ran as part of the reference.
+        // Keep ordinary offset-zero trials to collect and verify checkpoints.
+        if (s.phase==2 && s.centeredRoute && !s.search->offset &&
+            s.cache.key.edits[0].first==0 && s.trialEnd<=s.referenceThrough) {
+            s.tick=s.trialEnd;
+            s.dead=s.completed=s.converged=false;
+            s.deathTick=-1;
+            s.cache.hit=true;
+            return;
+        }
+        trial::Outcome known{};
+        if (s.cache.lookup(known)) {
+            s.tick=known.tick;
+            s.dead=known.death>=0;
+            s.deathTick=known.death;
+            s.completed=s.converged=false;
+            return;
+        }
+        return fastRestart();
+    }
     s.settle = plan::lastChange(s.macro.inputs, s.queue, base);
     auto earlier = [](Input const& a, Input const& b) { return a.time < b.time; };
     if (!std::is_sorted(s.queue.begin(), s.queue.end(), earlier))
@@ -616,6 +663,23 @@ static bool startRoute() {
     s.phase = 2;
     makeSearch(s.follow);
     return true;
+}
+
+static bool checkHold() {
+    auto& s = state();
+    auto const& in = s.macro.inputs;
+    auto release = find(s.index,false);
+    auto next = find(s.index,true);
+    if (release < next || next == in.size()) {
+        double stop = release < in.size() ? std::min(double(s.trialEnd),in[release].time) : double(s.trialEnd);
+        s.tapEnd = plan::shorterRelease(in[s.index].time,stop,s.baseDiv);
+        if (s.tapEnd > 0) {
+            s.shortened = release;
+            s.phase = 10;
+            return true;
+        }
+    }
+    return startRoute();
 }
 
 static Run const& bestRun(GJBaseGameLayer* layer) {
@@ -838,10 +902,13 @@ void stepBusy(GJBaseGameLayer* layer) {
     }
     if (s.mode == Mode::Analyze && s.phase == 9) return verifyRoute();
     if (s.mode != Mode::Analyze || !s.search) return;
+    if (s.retryRoute) return launch();
     int end = s.trialEnd;
     bool died = s.dead && s.deathTick < end;
     if (!died && !s.completed && !s.converged && !s.dead && s.tick < end) return;
-    projEnd(!died);
+    if (!s.converged && !s.completed)
+        s.cache.remember({s.dead ? s.deathTick : -1, s.tick});
+    if (!s.cache.hit) projEnd(!died);
 
     if (s.phase == 7) {
         ++s.probeAt;
@@ -868,6 +935,7 @@ void stepBusy(GJBaseGameLayer* layer) {
         return launch();
     }
     if (s.phase == 5) { // termino la pasada de referencia
+        s.referenceThrough=died ? -1 : std::min(s.trialEnd,s.tick);
         s.phase = 0;
         if (!s.temporary && !inEditor() && !died)
             s.probes = plan::probes(s.macro.inputs, s.macro.end - (s.macro.completed ? 0 : 1));
@@ -880,7 +948,7 @@ void stepBusy(GJBaseGameLayer* layer) {
         fastVerify(died);
         return launch();
     }
-    if (s.phase >= 3 && s.phase != 8) {
+    if (s.phase >= 3 && s.phase != 8 && s.phase != 10) {
         if (s.phase == 4) checkStep(died);
         else repairStep(!died);
         if (s.phase == -1) return finish(layer);
@@ -904,12 +972,13 @@ void stepBusy(GJBaseGameLayer* layer) {
         auto& result = s.results.back();
         result.checked = true;
         result.extra = !died;
+        result.routeChanged = s.buffer.effect >= 0;
         bool join = plan::joinHold(s.macro.inputs, s.index, s.buffer);
         if (!join) s.buffer.start = plan::earlyHold(s.macro.inputs, s.index);
         if (join || (s.buffer.start > 0 && s.buffer.effect > static_cast<int>(result.time))) {
             s.phase = 8;
             more = true;
-        } else more = startRoute();
+        } else more = checkHold();
     } else if (s.phase == 8) {
         auto& result = s.results.back();
         // When omission kills the player, a surviving continuous hold is a
@@ -928,6 +997,11 @@ void stepBusy(GJBaseGameLayer* layer) {
             result.buffered = s.buffer.confirmed(!died) ||
                 (!result.extra && !died && s.buffer.delayed() && s.buffer.changedAt <= s.buffer.effect);
         }
+        more = checkHold();
+    } else if (s.phase == 10) {
+        auto& r = s.results.back();
+        r.holdTested = true;
+        r.needsHold = died;
         more = startRoute();
     } else if (s.search->report(!died); !s.search->done) {
         more = true;
@@ -1039,6 +1113,8 @@ matjson::Value analysisJson() {
         o["m"] = r.tag; o["e"] = r.early; o["l"] = r.late; o["x"] = r.x; o["y"] = r.y;
         o["nt"] = r.note; o["fi"] = r.fine; o["md"] = r.mode; o["u"] = r.x2; o["v"] = r.y2; o["st"] = r.stale; o["sh"] = r.shift; o["dl"] = r.delta; o["cl"] = r.chainLo; o["ch"] = r.chainHi;
         o["checked"] = r.checked; o["buffered"] = r.buffered; o["joined"] = r.joined;
+        o["different"] = r.routeChanged; o["holdTested"] = r.holdTested;
+        o["needsHold"] = r.needsHold; o["holdChanged"] = r.holdChanged;
         o["x2"] = r.extra; o["mv"] = r.move; o["g"] = r.gain;
         o["n"] = r.habit.n; o["s"] = r.habit.sum; o["q"] = r.habit.sq;
         list.push(std::move(o));
@@ -1087,12 +1163,13 @@ static void finish(GJBaseGameLayer* layer) {
         s.last = s.macro;
         save(layer->m_level, s.last);
     }
-            std::string csv = "n,frame,boton,jugador,tipo,ventana,marca,necesario,buffer_confirmado\n";
+            std::string csv = "n,frame,boton,jugador,tipo,ventana,marca,necesario,buffer_confirmado,hold\n";
             int n = 0;
-            for (auto const& x : s.results) csv += fmt::format("{},{:.4f},{},{},{},{:.4f},{},{},{}\n",
+            for (auto const& x : s.results) csv += fmt::format("{},{:.4f},{},{},{},{:.4f},{},{},{},{}\n",
                 ++n, x.time, x.button, x.p1 ? 1 : 2, x.down ? "press" : "release", x.window, x.tag,
-                !x.checked || x.stale ? "" : x.extra ? "no" : "si",
-                !x.checked || x.stale ? "" : x.joined ? "hold" : x.buffered ? "buffer" : "no");
+                !x.checked || x.stale ? "" : x.extra ? (x.routeChanged ? "ruta" : "no") : "si",
+                !x.checked || x.stale ? "" : x.joined ? "keep" : x.buffered ? "buffer" : "no",
+                !x.holdTested || x.stale ? "" : x.needsHold ? "si" : x.holdChanged ? "ruta" : "no");
             if (!s.temporary) (void) utils::file::writeString(utf(saveDir() /
                 fmt::format("resultados-{}.csv", fileKey(layer->m_level))), csv);
             saveResults(layer->m_level);
@@ -1200,6 +1277,10 @@ void parseResults(matjson::Value root) {
         r.delta = o["dl"].asDouble().unwrapOr(0);
         r.chainLo = o["cl"].asDouble().unwrapOr(-1);
         r.chainHi = o["ch"].asDouble().unwrapOr(-1);
+        r.routeChanged = o["different"].asBool().unwrapOr(false);
+        r.holdTested = o["holdTested"].asBool().unwrapOr(false);
+        r.needsHold = o["needsHold"].asBool().unwrapOr(false);
+        r.holdChanged = o["holdChanged"].asBool().unwrapOr(false);
         r.extra = o["x2"].asBool().unwrapOr(false);
         r.checked = o["checked"].asBool().unwrapOr(r.extra);
         r.buffered = o["buffered"].asBool().unwrapOr(false);

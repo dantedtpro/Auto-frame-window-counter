@@ -34,6 +34,10 @@ class $modify(GJBaseGameLayer) {
             auto start = std::chrono::steady_clock::now();
             bool analyzing = afw::state().mode == afw::Mode::Analyze;
             do {
+                if (analyzing && afw::state().cache.hit) {
+                    afw::stepBusy(this);
+                    continue;
+                }
                 GJBaseGameLayer::update(analyzing ? 1.f / 60.f : afw::recording() ? 1.f / afw::videoFps() : dt);
                 if (analyzing) afw::fastStep();
                 // si el editor freno el playtest, fue una muerte
@@ -164,6 +168,7 @@ class $modify(PlayLayer) {
     void loadFromCheckpoint(CheckpointObject* object) {
         PlayLayer::loadFromCheckpoint(object);
         auto& s = afw::state();
+        if (s.resetting) s.loadedCheckpoint = object;
         auto it = s.checkpoints.find(object);
         if (it != s.checkpoints.end()) s.tick = s.from = it->second; // el timing sigue alineado en practica
         if (afw::busy()) return;

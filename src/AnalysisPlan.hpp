@@ -11,6 +11,7 @@ inline void candidates(std::vector<int>& out, int early, int late, bool refine) 
         if (std::find(out.begin(), out.end(), offset) == out.end()) out.push_back(offset);
     };
     if (!refine) {
+        add(0);
         add(-early);
         add((late - early) / 2);
         add(late);
@@ -87,6 +88,11 @@ inline bool showRings(bool editor, bool enabledInEditor, bool replay, bool analy
     return !analyzing && !projection && (editor ? enabledInEditor : replay);
 }
 
+// A short tap is one physics tick, or one CBF step for sub-tick holds.
+inline double shorterRelease(double press, double release, int div) {
+    double tap = press + (release-press > 1. ? 1. : 1./std::max(1,div));
+    return tap + 1.e-7 < release ? tap : 0.;
+}
 struct Probe { int press, release, until; };
 // Only insert a tap when P1's jump button is free. Vary the hold on longer gaps.
 template<class Inputs>

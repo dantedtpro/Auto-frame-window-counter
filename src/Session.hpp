@@ -1,9 +1,11 @@
 #pragma once
 #include <Geode/Geode.hpp>
 #include "Analyzer.hpp"
+#include "TrialCache.hpp"
 #include "AnalysisPlan.hpp"
 #include "Optimizer.hpp"
 #include "Framegaps.hpp"
+#include "Paths.hpp"
 #include "Precision.hpp"
 #include "Coach.hpp"
 #include "Diff.hpp"
@@ -43,6 +45,7 @@ struct Result {
     float x2 = 0, y2 = 0;
     Habit habit;
     bool checked = false, buffered = false, joined = false;
+    bool routeChanged = false, holdTested = false, needsHold = false, holdChanged = false;
     bool extra = false;       // se puede sacar sin morir
     double move = 0, gain = 0; // ruta: mover este click agranda la ventana siguiente
     bool stale = false;       // el nivel cambio despues de medirlo
@@ -53,6 +56,21 @@ struct Result {
     bool fine = false;        // medido con decimales
     int mode = 0;         // lo clickeaste en este intento
     bool valid() const { return tag != "desync" && tag != "?"; }
+    std::string classification() const {
+        if (stale) return "Outdated";
+        if (!down) return "Release";
+        if (!checked) return "Untested";
+        return extra ? (routeChanged ? "Route" : "Skip") : "Required";
+    }
+    std::string traits() const {
+        if (!down || stale || !checked) return {};
+        std::string text = joined ? "Keep" : buffered ? "Buffer" : "";
+        if (needsHold || holdChanged) {
+            if (!text.empty()) text += " + ";
+            text += needsHold ? "Hold" : "Length";
+        }
+        return text;
+    }
 };
 
 // Geode 6 usa asp::fs::Path; aca se trabaja con std::filesystem
@@ -89,6 +107,9 @@ struct State {
 
     std::vector<Result> results;
     size_t index = 0;
+    int referenceThrough=-1;
+    bool timingSettings=false, untilNext=false;
+    int surviveFrames=0, marginFrames=0;
     std::optional<Search> search;
     int div = 1;
 
@@ -134,19 +155,18 @@ struct State {
     std::vector<std::pair<int, float>> trial;
     std::vector<cocos2d::CCPoint> refPos;
     std::array<float, 512> mine{};                  // tus ultimas alturas
+    paths::Archive pathsByInput;
+    std::vector<paths::Point> branchPath, livePath[2];
+    size_t focusInput = SIZE_MAX;
     gaps::Map gapMap;
     std::vector<gaps::Span> gapSpans;
-    std::vector<gaps::Box> gapTrial, gapTrail;
+    std::vector<gaps::Sample> gapTrial, gapTrail;
     bool framegaps = false, gapReferenceSafe = false;
     bool projection = false, wantProjection = false;
     bool allowMusic = false;
     std::vector<float> refLift;
     std::vector<float> refHalf;                     // media altura del hitbox por frame
-    cocos2d::CCPoint trail;
-    gaps::Box lastBox{};
-    gaps::Box lastPlayed[2]{};
-    bool wasDual = false;
-    int trailTick = -1;
+    gaps::Sample lastPlayed[2]{};
     bool markersBuilt = false, idle = false;
     uint64_t runId = 0;
     int trials = 0, expected = 1; // para la barra al medir solo lo cambiado
@@ -161,7 +181,12 @@ struct State {
     std::vector<plan::Probe> probes;
     size_t probeAt = 0;
     int trialEnd = 0;
+    trial::Cache cache;
+    bool centeredRoute = false, retryRoute = false;
+    CheckpointObject* loadedCheckpoint = nullptr;
     plan::BufferCheck buffer;
+    size_t shortened = 0;
+    double tapEnd = 0;
     std::vector<size_t> measured;
     bool directProjection = false, wantGaps = false;
     StartPosObject* startPos = nullptr;

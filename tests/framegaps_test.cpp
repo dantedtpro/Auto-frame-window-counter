@@ -38,4 +38,27 @@ int main() {
         ++checked;
     });
     assert(checked==5);
+
+    Sample start{{0,0,4,4},5,0},end{{3,3,4,4},6,0};
+    m.add(start.box,true);
+    m.sweep(start,end,true);
+    v=m.finish();
+    assert(v[1].high==5.5f && v[5].low==1.5f);
+    for(auto other:{Sample{{3,3,4,4},6,1},Sample{{3,3,4,4},7,0},Sample{{3,3,3,3},6,0}}) {
+        m.add(start.box,true);
+        m.sweep(start,other,true);
+        assert(m.finish()[1].high==4);
+    }
+    area=0;
+    clip({0,5,{0,5},{0,5}},players,2,[&](Band b){
+        area+=(b.end-b.x)*(b.l.high-b.l.low+b.r.high-b.r.low)/2;
+    });
+    assert(area==13);
+    Box block{0,2,5,1};
+    area=0;
+    clip({0,5,{0,1},{5,6}},&block,1,[&](Band b){
+        assert(b.l.low<=b.l.high && b.r.low<=b.r.high);
+        area+=(b.end-b.x)*(b.l.high-b.l.low+b.r.high-b.r.low)/2;
+    });
+    assert(area==4);
 }
