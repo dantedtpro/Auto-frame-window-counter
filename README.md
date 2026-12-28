@@ -1,4 +1,4 @@
-# Auto Frame Window Counter v1.29.2
+# Auto Frame Window Counter v1.29.3
 
 Practice and analysis only. Do not use it for records.
 
@@ -15,7 +15,7 @@ Video needs ffmpeg.exe in the mod config folder or in PATH.
 
 ## Pathfinder
 
-Open a single-player classic level in normal mode and choose **Home > Pathfinder**. A macro is optional. The search runs in test mode from the start, can use the last recording and measured windows, and also tries an empty input sequence. F6 cancels. The progress bar reserves its final 10% for verification. ETA extrapolates from progress. Ten minutes is a performance target. Search continues until a verified finish, cancellation or exhaustion of candidates. Portals and shared-input duals use the game simulation. Independent two-player controls and platformer levels are unsupported.
+Open a single-player classic level in normal mode and choose **Home > Pathfinder**. A macro is optional. The search runs in test mode from the start, can use the last recording and measured windows, and also tries an empty input sequence. F6 cancels. The progress bar reserves its final 10% for verification. Best route shows the furthest level position reached. ETA uses recent gains and is withheld during stalls. Ten minutes is a performance target. Search continues until a verified finish, cancellation or exhaustion of candidates. Portals and shared-input duals use the game simulation. Independent two-player controls and platformer levels are unsupported.
 
 The search tries different tap times, holds and releases near failed collisions. It favors fewer inputs and tests nearby timings three ticks to either side of a candidate. These are local samples. They cannot establish a global minimum difficulty. Input changes are at least 12 ticks apart and consecutive presses at least 32 ticks apart. The planner rejects prolonged repetitive timing and sustained near-flat ship flight. Levels requiring those maneuvers may have no accepted solution.
 

@@ -37,4 +37,27 @@ int main(){
     p.push({},120,false,0);
     assert(p.next());
     assert(solve()==solve());
+    Trend t;
+    t.observe(0,.25);t.observe(4,.26);t.observe(8,.28);
+    assert(t.estimate(8)>0 && t.stalled(21) && t.estimate(21)==0);
+    t.observe(1200,.29);
+    assert(!t.stalled(1200) && t.estimate(1200)==0);
+    Planner blocked;
+    assert(blocked.accept({}));
+    blocked.failed(300,false);
+    int attempts=0;
+    while(blocked.next()) {
+        assert(++attempts<3000);
+        blocked.failed(300,false);
+    }
+    assert(attempts>100);
+    Planner stalled;
+    stalled.accept({});
+    stalled.failed(300,false);
+    bool recovered=false;
+    for(int i=0;i<3000 && stalled.next();++i) {
+        if(stalled.current.front()==300-133) {recovered=true;break;}
+        stalled.failed(300,false);
+    }
+    assert(recovered);
 }

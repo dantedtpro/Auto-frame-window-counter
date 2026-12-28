@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <deque>
 #include <cmath>
 #include <cstddef>
 #include <set>
@@ -29,6 +30,27 @@ inline bool human(Events const& e) {
     return true;
 }
 
+// Measured advances after the initial seed. A plateau has no finite ETA.
+struct Trend {
+    struct Point {double seconds, fraction;};
+    std::deque<Point> points;
+    void observe(double seconds,double fraction) {
+        if (!points.empty() && fraction<points.back().fraction+.001) return;
+        points.push_back({seconds,fraction});
+        while(points.size()>1 && seconds-points.front().seconds>45.) points.pop_front();
+    }
+    bool stalled(double now) const {
+        return now-(points.empty() ? 0. : points.back().seconds)>=12.;
+    }
+    double estimate(double now) const {
+        if(points.size()<3 || stalled(now)) return 0.;
+        double gain=points.back().fraction-points.front().fraction;
+        double dt=points.back().seconds-points.front().seconds;
+        if(dt<4. || gain<.005) return 0.;
+        return dt*(1.-points.back().fraction)/gain;
+    }
+};
+
 struct Flight {
     int start=-1;
     float lo=0,hi=0;
@@ -45,8 +67,9 @@ struct Node {
     Events edges;
     int death=0, cursor=0, margin=0;
     bool airborne=false;
+    int stagnant=0;
     double score() const {
-        return death + margin*6. - cursor*4. - .75*edges.size();
+        return death + margin*6. - cursor*1.5 - stagnant*27. - .75*edges.size();
     }
 };
 
@@ -59,7 +82,7 @@ struct Planner {
     Events current, center;
     int parentTick=0, edit=-1, check=0, target=0, margin=0;
     bool flying=false;
-    int trials=0;
+    int trials=0, parentDepth=0, parentCursor=0;
     static constexpr int width=28;
     bool accept(Events e) {
         if(!human(e) || !visited.insert(e).second) return false;
@@ -70,11 +93,15 @@ struct Planner {
         current=std::move(e);
         return true;
     }
-    void push(Events e,int tick,bool air,int safety) {
+    void push(Events e,int tick,bool air,int safety,int stagnant=0) {
         if(tick<2) return;
         while(!e.empty() && e.back()>=tick) e.pop_back();
         if(std::any_of(beam.begin(),beam.end(),[&](auto const& n){return n.edges==e && n.death==tick;})) return;
-        beam.push_back({std::move(e),tick,0,safety,air});
+        // Do not let variants dying on the same obstacle evict the whole frontier.
+        if(stagnant && std::count_if(beam.begin(),beam.end(),[&](auto const& n){
+            return n.stagnant && std::abs(n.death-tick)<=3;
+        })>=4) return;
+        beam.push_back({std::move(e),tick,0,safety,air,stagnant});
         if(beam.size()>width) beam.erase(std::min_element(beam.begin(),beam.end(),
             [](auto const& a,auto const& b){return a.score()<b.score();}));
     }
@@ -85,11 +112,23 @@ struct Planner {
         while(!beam.empty()) {
             auto it=std::max_element(beam.begin(),beam.end(),
                 [](auto const& a,auto const& b){return a.score()<b.score();});
-            if(it->cursor>=80) {beam.erase(it); continue;}
+            if(it->cursor>= (it->stagnant ? 80 : 464)) {beam.erase(it); continue;}
             int k=it->cursor++;
+            parentCursor=k;
             auto e=it->edges;
             parentTick=it->death;
-            if(k%3==1 && !e.empty()) {
+            parentDepth=it->stagnant;
+            if(k>=80) {
+                // Sweep all missing one-tick offsets. Replace the tail rather
+                // than stacking another correction on the same failed jump.
+                int lead=1+(((k-80)/2)*37)%192;
+                int at=parentTick-lead;
+                if(at<1) continue;
+                while(!e.empty() && e.back()>at-minEdge) e.pop_back();
+                edit=int(e.size());
+                e.push_back(at);
+                if(edit%2==0 && k%2==0) e.push_back(at+14+(lead*7)%23);
+            } else if(k%3==1 && !e.empty()) {
                 // Move the preceding edge, or its complete press/release pair.
                 int j=int(e.size())-1;
                 if(k>=49 && j%2==1) --j;
@@ -113,8 +152,9 @@ struct Planner {
     }
     void failed(int tick,bool air) {
         if(edit<0 || tick<parentTick+36 || current.empty()) {
-            if(edit<0 || tick>=parentTick-8)
-                push(current,tick,air,0);
+            int depth=(edit<0 || tick>=parentTick+8) ? 0 : parentDepth+1;
+            if((!depth || (depth<=2 && parentCursor<24)) && (edit<0 || tick>=parentTick-8))
+                push(current,tick,air,0,depth);
             return;
         }
         center=current;

@@ -25,7 +25,9 @@ struct Job {
     route::Flight flight[2];
     std::vector<Events> seeds;
     std::vector<Anchor> anchors;
-    Clock::time_point start;
+    Clock::time_point start,verifyStart;
+    route::Trend trend;
+    int lastAnchor=0;
     int verify=0, finishTick=0, anchorTick=0, maxTick=0;
     bool flat=false, checkpoints=false;
     float best=0;
@@ -61,14 +63,16 @@ void launchRoute(PlayLayer* pl) {
     ++p.trials;
     job.flat=false;
     job.flight[0]=job.flight[1]={};
-    job.anchorTick=0;
+    job.anchorTick=job.lastAnchor=0;
     s.queue.clear();
     for(int tick:p.current)
         s.queue.push_back({double(tick),1,true,s.queue.size()%2==0});
     restart();
     if(job.verify || !job.checkpoints) return;
     // Checkpoints can accelerate exploration only. The two final runs never use them.
-    for(auto it=job.anchors.rbegin();it!=job.anchors.rend();++it) {
+    // Branches may have different prefixes at the same tick.
+    auto& anchors=job.anchors;
+    for(auto it=anchors.rbegin();it!=anchors.rend();++it) {
         if(!it->matches(p.current) || (p.check && it->tick>=p.horizon())) continue;
         s.resetting=true;
         pl->loadFromCheckpoint(it->checkpoint);
@@ -81,7 +85,7 @@ void launchRoute(PlayLayer* pl) {
         }
         it->player[0].applyTo(pl->m_player1);
         if(pl->m_gameState.m_isDualMode) it->player[1].applyTo(pl->m_player2);
-        s.tick=job.anchorTick=it->tick;
+        s.tick=job.lastAnchor=job.anchorTick=it->tick;
         s.next=it->prefix.size();
         return;
     }
@@ -157,8 +161,13 @@ void stepRoute() {
         job.flat |= job.flight[1].flat(s.tick,b->getPositionY(),b->m_isShip);
     } else job.flight[1]={};
     job.maxTick=std::max(job.maxTick,s.tick);
-    if(s.tick>=job.maxTick || s.tick%24==0)
-        job.best=std::max(job.best,std::clamp(pl->getCurrentPercent()/100.f,0.f,.99f));
+    if(!job.verify && (s.tick>=job.maxTick || s.tick%24==0)) {
+        float fraction=std::clamp(pl->getCurrentPercent()/100.f,0.f,.99f);
+        if(fraction>job.best) {
+            job.best=fraction;
+            job.trend.observe(std::chrono::duration<double>(Clock::now()-job.start).count(),job.best);
+        }
+    }
     bool failed=s.dead || job.flat;
     if(!failed && !s.completed && !job.verify && p.check && s.tick>=p.horizon()) {
         p.observed(true);
@@ -166,7 +175,7 @@ void stepRoute() {
     }
     if(!failed && !s.completed) {
         if(!job.verify && !p.check && job.checkpoints && s.next%2==0 &&
-           s.tick>=160 && (job.anchors.empty() || s.tick>=job.anchors.back().tick+160) &&
+           s.tick>=job.lastAnchor+96 &&
            pl->m_player2) {
             Anchor snap;
             snap.checkpoint=pl->createCheckpoint();
@@ -176,8 +185,17 @@ void stepRoute() {
                 snap.prefix.assign(p.current.begin(),p.current.begin()+s.next);
                 snap.player[0]=tc::PlayerState::of(a);
                 snap.player[1]=tc::PlayerState::of(pl->m_player2);
-                if(job.anchors.size()==12) job.anchors.erase(job.anchors.begin());
-                job.anchors.push_back(std::move(snap));
+                job.lastAnchor=s.tick;
+                auto& anchors=job.anchors;
+                auto at=std::upper_bound(anchors.begin(),anchors.end(),snap.tick,
+                    [](int tick,Anchor const& a){return tick<a.tick;});
+                anchors.insert(at,std::move(snap));
+                if(anchors.size()>24) {
+                    // Keep a checkpoint on the active branch even if we backtracked.
+                    auto oldest=anchors.begin();
+                    if(oldest->tick==job.lastAnchor) ++oldest;
+                    anchors.erase(oldest);
+                }
             }
         }
         return;
@@ -185,6 +203,7 @@ void stepRoute() {
     if(!failed && s.completed && s.next>0) {
         if(!job.verify) {
             p.current.resize(s.next);
+            job.verifyStart=Clock::now();
             job.verify=1;
             p.check=0;
             return launchRoute(pl);
@@ -223,14 +242,21 @@ float routeProgress() {
 }
 std::string routeStatus() {
     auto elapsed=std::chrono::duration<double>(Clock::now()-job.start).count();
-    double part=routeProgress();
-    std::string eta="Estimating";
-    if(part>.001) {
-        auto seconds=std::max(1LL,static_cast<long long>(std::ceil(elapsed*(1-part)/part)));
+    double part=job.verify ? routeProgress() : job.best;
+    double remaining=job.trend.estimate(elapsed);
+    std::string eta=job.trend.stalled(elapsed) ? "Trying alternatives" : "Estimating";
+    if(job.verify) {
+        double done=job.verify-1+std::min(1.,double(state().tick)/std::max(1,job.maxTick));
+        auto duration=std::chrono::duration<double>(Clock::now()-job.verifyStart).count();
+        remaining=done>.05 ? duration*(2.-done)/done : 0.;
+        eta="Estimating";
+    }
+    if(remaining>0) {
+        auto seconds=std::max(1LL,static_cast<long long>(std::ceil(remaining)));
         eta=fmt::format("ETA {}m {:02d}s",seconds/60,seconds%60);
     }
     auto spent=static_cast<long long>(elapsed);
     return fmt::format("{}  {}%   -   {}\nElapsed {}m {:02d}s   -   F6 cancels",
-        job.verify?"Verifying":"Pathfinder",int(part*100),eta,spent/60,spent%60);
+        job.verify?"Verifying":"Best route",int(part*100),eta,spent/60,spent%60);
 }
 } // namespace afw
