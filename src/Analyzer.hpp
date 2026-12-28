@@ -24,9 +24,11 @@ struct Search {
 
     Search(int lo, int hi, int cap, Precision mode) : lo(lo), hi(hi), cap(cap), mode(mode) {}
 
-    // bordes de un analisis anterior: se comprueban y, si valen, no se vuelve a medir el interior
+    // Old edges are hints. Never infer that untested interior points survive.
     int seed[2] = {0, 0};
     bool seeding = false;
+    int testedEdge = 0;
+    bool edgePassed = false;
 
     int count() const { return static_cast<int>(ok.size()); }
 
@@ -34,8 +36,9 @@ struct Search {
         if (done) return;
         if (seeding) {
             seeding = false;
-            if (!survived) return probe(dir); // el borde ya no vale: medir desde el principio
-            for (int o = dir; o != offset; o += dir) ok.insert(o);
+            testedEdge=offset;
+            edgePassed=survived;
+            return probe(dir);
         }
         if (survived) ok.insert(offset);
         if (offset == 0 && ok.empty() && !started) { desync = done = true; return; }
@@ -73,11 +76,14 @@ private:
         if (count() > cap) capped = done = true;
     }
     void probe(int o) {
-        if (o < lo || o > hi) nextSide(); else offset = o;
+        if (o < lo || o > hi) return nextSide();
+        offset=o;
+        if(o==testedEdge && testedEdge!=0) report(edgePassed);
     }
     void startSide() {
         dir = side == 0 ? -1 : 1;
         step = 1; good = 0; bisect = false; misses = 0;
+        testedEdge=0;
         int edge = std::clamp(dir * seed[side], lo, hi);
         if (mode != Precision::Fast && edge * dir > 1) {
             seeding = true;

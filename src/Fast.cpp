@@ -13,14 +13,14 @@ struct Fast {
         bool same(Snap const& b, bool strict=true) const {
             auto close = [](CCPoint a, CCPoint b) {
                 float x = a.x-b.x, y = a.y-b.y;
-                return x*x+y*y < 1e-6f;
+                return x==0.f && y==0.f;
             };
             // A queued jump can change the input latch before any physical
             // response. Only ignore that bit when comparing visible motion.
             const int mask=strict ? -1 : ~(1<<8);
             return set && b.set && dual == b.dual &&
-                close(p1,b.p1) && std::abs(v1-b.v1)<.001 && u1==b.u1 && ((flags[0]^b.flags[0]) & mask)==0 &&
-                (!dual || (close(p2,b.p2) && std::abs(v2-b.v2)<.001 && u2==b.u2 && ((flags[1]^b.flags[1]) & mask)==0));
+                close(p1,b.p1) && v1==b.v1 && u1==b.u1 && ((flags[0]^b.flags[0]) & mask)==0 &&
+                (!dual || (close(p2,b.p2) && v2==b.v2 && u2==b.u2 && ((flags[1]^b.flags[1]) & mask)==0));
         } };
     // A local checkpoint is scoped to one preceding timing, never shared
     // by two different branches of the note search.
@@ -48,7 +48,7 @@ struct Fast {
 int wanted() {
     auto& s = state();
     auto const& in = s.macro.inputs;
-    int t = static_cast<int>(in[s.index].time) - measureLimit() - 12;
+    int t = static_cast<int>(in[s.index].time) - measureLimit() - 9;
     for (size_t i = s.index; i-- > 0;) {
         if (in[i].time > t || !in[i].down) continue;
         bool released = false;
@@ -133,7 +133,7 @@ void fastStep() {
     if (!f.checkpoints || !pl || s.dead || f.ref.empty()) return;
     auto& branch = f.branch;
     if (s.phase == 2 && !s.centeredRoute && s.search && !s.search->offset && !branch.cp &&
-        s.tick >= branch.boundary-16 && s.tick <= branch.boundary-8 && s.tick > f.cpTick+24) {
+        s.tick >= branch.boundary-11 && s.tick <= branch.boundary-8 && s.tick > f.cpTick+24) {
         // Snapshot only with all buttons released. The trace to the first
         // possible changed input must be reproduced on every subsequent run.
         bool down[2][4]{};
@@ -149,7 +149,8 @@ void fastStep() {
     }
     if (s.phase == 0 && !f.checking && !f.pending && s.search && s.search->offset == 0) {
         int t = f.target;
-        if (t > f.cpTick + 24 && s.tick >= t) {
+        if (t > f.cpTick + 24 && s.tick >= t &&
+            s.tick < static_cast<int>(s.macro.inputs[s.index].time)-measureLimit()) {
             f.pending = pl->createCheckpoint();
             f.pendingTick = s.tick;
             f.pendingState[0] = tc::PlayerState::of(pl->m_player1);

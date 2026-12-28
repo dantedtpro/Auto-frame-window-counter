@@ -1,4 +1,4 @@
-# Auto Frame Window Counter v1.27.1
+# Auto Frame Window Counter v1.28.1
 
 Practice and analysis only. Do not use it for records.
 
@@ -6,16 +6,16 @@ Practice and analysis only. Do not use it for records.
 2. Press Analyze. When it ends, the replay shows every frame window.
 3. Every option has a "!" (menu) or info button (Geode settings) that explains it.
 
-Editor: analyze the level in play mode, open it in the editor, pause and tap "Windows: On". Moving objects re-measures and repairs only the affected clicks.
+Editor: analyze the level in play mode, open it in the editor, pause and tap "Windows: On". After an edit settles, the analyzer picks inputs near the old and new object positions. It uses recorded height and time when available. Automatic checks leave the macro unchanged. Manual Update windows can repair a failed input if Repair is selected.
 
 Quick check (Home): analyzes and replays without saving anything or leaving windows in the level.
 
 Macro formats: .gdr2, .gdr, .gdr.json, .mhr.json, TASBot and Echo .json, .zbf, .kd, ReplayBot v2 (frames), xBot (frames).
 Video needs ffmpeg.exe in the mod config folder or in PATH.
 
-## Analysis in 1.27
+## Analysis in 1.28
 
-Run **Analyze** again to capture the new projection traces and input tests. Use **Home** to start analysis or replay, then choose either view under **Inspect the run**. In the editor, **Update windows** and **Undo repair** take their place.
+Use **Home > Analyze**, then **Replay** or **Frame Gaps**. In the editor, **Update windows** and **Undo repair** take their place.
 
 The analyzer reuses matching input edits within one analysis, sorts only the affected input range, and checks a local checkpoint before reusing a section of a timing pattern. If the physics trace diverges before the edited input, the analyzer retries that branch from an earlier start. Physics still runs on the game thread.
 
@@ -32,7 +32,7 @@ For a synthetic comparison with and without reuse, run `python3 tests/session_te
 - **Hold** means shortening the press caused a death. **Length** means it changed the path but survived. The test shortens to one tick, or one configured substep for very short holds. It also tests the last held input if the recording ends before release. A press that is already minimal has no shorter trial.
 - **Untested** means no skip result is available, including older analyses and partial editor recalculations.
 
-A replay ending or being stopped clears both the window rings and the counters. They stay off during normal play in this level session. To explicitly restore gameplay counters, toggle **Options > Gameplay HUD > Counters during gameplay** in the mod menu. Editor windows remain independent.
+Normal play never displays replay rings or counters. Editor windows remain independent.
 
 ## Optimizing a route
 
@@ -42,15 +42,13 @@ A replay ending or being stopped clears both the window rings and the counters. 
 
 Complete runs must finish. A partial recording is checked only up to its recorded endpoint. The search verifies survival of combined changes, not a global optimum or a guaranteed increase in every window. If no group passes, no new macro is saved.
 
-## Projections and Frame Gaps
+## Frame Gaps
 
-**Home > Projections** follows the next measured input. Cyan and gold show the earliest and latest surviving samples on either side of the input. Dashed red shows the nearest failed trial and an X at its last recorded position. Overlapping paths may coincide. Colored rings mark the tested timings. The white trail thickens during a hold, with dots for presses and rings for releases. The lower panel shows the measured early and late margins in ticks. Adaptations that also change another input are excluded from the comparison. Missing traces require a new full analysis.
-
-**Home > Frame Gaps** plays just the hitbox map. **Projections in replay** appends both views to regular replay and video.
+The map can play directly or after a replay.
 
 Green marks areas occupied by surviving trials. Salmon marks areas reached only by trials that died. Red covers everything else, including untested areas. Blue tracks the actual replay. The red outline follows each active player's collision rectangle. Band counts and enabled window sounds remain active, without window rings.
 
-Full play-mode analyses also test extra P1 jump taps in released intervals of at least 48 physics ticks (0.2 seconds), including before the first press and after the last release. Additional presses are tested one at a time and never enter the saved macro, window statistics or notes. The map samples the analyzer's timing variations and survival deadlines. Green does not guarantee a full clear. Reanalyze old levels for salmon and dual coverage. Keep the .paths and .gaps files alongside the projection .bin when copying a saved analysis.
+Full play-mode analyses also test extra P1 jump taps in released intervals of at least 48 physics ticks (0.2 seconds), including before the first press and after the last release. Additional presses are tested one at a time and never enter the saved macro, window statistics or notes. The map samples the analyzer's timing variations and survival deadlines. Green does not guarantee a full clear. Reanalyze old levels for salmon and dual coverage. Keep the .gaps file alongside the projection .bin when copying a saved analysis.
 
 
 ## Upgrading

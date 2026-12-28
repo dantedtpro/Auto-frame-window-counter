@@ -240,7 +240,7 @@ void stopBusy(char const* msg) {
         if (auto layer = activeLayer()) saveResume(layer->m_level);
     s.cache = {};
     s.full = false;
-    if (s.quick) s.end = s.macro.end;
+    if (s.quick) {s.end=s.macro.end; s.markersDirty=true;}
     s.quick = false;
     if (s.restore) {
         s.results = s.backup; s.restore = false; s.temporary = false;
@@ -287,13 +287,17 @@ void stopBusy(char const* msg) {
     }
     s.introLeft = 0;
     bool const wasPlay = s.mode == Mode::Play;
-    if (wasPlay && !inEditor()) s.quietAfterReplay = true;
     if (s.phase == 9) {
         s.optimization = {};
         s.optimized = {};
         s.phase = 0;
     }
     s.mode = Mode::Record;
+    if(inEditor() && s.showInEditor) {
+        s.objects=snapshot(activeLayer());
+        s.seen=levelHash(s.objects);
+        s.tracking=true;
+    }
     startAttempt();
     if (wasPlay && msg && PlayLayer::get()) playSong(); // el replay la habia tomado
     s.markersDirty = true;
@@ -316,9 +320,10 @@ static bool prepare() {
     auto const& in = s.macro.inputs;
     auto releaseMode = Mod::get()->getSettingValue<std::string>("release-mode");
     auto skip = [&](Input const& i) {
-        if (!i.down && (releaseMode == "Off" || (releaseMode == "Ship, wave, robot, swing" && !i.hold))) return true;
+        if (s.targets.empty() && !i.down && (releaseMode == "Off" || (releaseMode == "Ship, wave, robot, swing" && !i.hold))) return true;
         return !s.targets.empty() && std::none_of(s.targets.begin(), s.targets.end(),
-            [&](double t) { return std::abs(t - i.time) < 0.01; });
+            [&](Input const& t) { return t.p1==i.p1 && t.button==i.button && t.down==i.down &&
+                std::abs(t.time-i.time)<1.e-6; });
     };
     if (s.measured.empty()) {
         for (size_t i = 0; i < in.size(); ++i)
@@ -347,13 +352,14 @@ static void makeSearch(size_t index) {
     auto mode = precision == "Fast" ? Precision::Fast
               : precision == "Max" ? Precision::Max : Precision::Normal;
     int cap = measureLimit() * s.div;
-    int lo = std::max(-cap, static_cast<int>(std::ceil((prev - me.time) * s.div + 0.5)));
-    int hi = std::min(cap, static_cast<int>(std::floor((after - me.time) * s.div - 0.5)));
+    // Strict ordering for fractional macro times, including off-grid neighbours.
+    int lo = std::max(-cap, static_cast<int>(std::floor((prev-me.time)*s.div+1.e-8))+1);
+    int hi = std::min(cap, static_cast<int>(std::ceil((after-me.time)*s.div-1.e-8))-1);
     s.search.emplace(std::min(lo, 0), std::max(hi, 0), cap, mode);
     if (s.phase == 2) return; // a different preceding input invalidates cached edges
     for (auto const& r : s.prior)
         if (!r.stale && r.valid() && r.button == me.button && r.p1 == me.p1 && r.down == me.down &&
-            std::abs(r.time - me.time) < 0.5) {
+            std::abs(r.time - me.time) < 1.e-6) {
             s.search->seed[0] = static_cast<int>(std::lround(r.early * s.div));
             s.search->seed[1] = static_cast<int>(std::lround(r.late * s.div));
             break;
@@ -440,6 +446,7 @@ static void launch() {
     };
     // al mover un press: en cubo/bola/ufo/spider el release va con el; en ship/wave solo si lo pasaria
     auto movePress = [&](size_t i, int units) {
+        if (!units) return;
         size_t release = s.macro.inputs[i].down ? find(i, false) : s.queue.size();
         shift(i, units);
         if (release >= s.queue.size()) return;
@@ -506,12 +513,12 @@ static void launch() {
     double base = s.index < s.macro.inputs.size() ? s.macro.inputs[s.index].time : 0;
     if (timing) {
         if(s.phase==2) base = s.macro.inputs[s.follow].time;
-        bool allow = !s.quick && !s.adapt && s.search->offset != 0 &&
+        bool allow = !s.adapt && s.search->offset != 0 &&
                      (s.phase == 0 || s.centeredRoute);
         s.settle = s.cache.finish(s.macro.inputs,s.queue,base,s.trialEnd,allow);
         // Unedited note anchors already ran as part of the reference.
         // Keep ordinary offset-zero trials to collect and verify checkpoints.
-        if (s.phase==2 && s.centeredRoute && !s.search->offset &&
+        if (((s.phase==2 && s.centeredRoute) || (s.phase==0 && s.div>1)) && !s.search->offset &&
             s.cache.key.edits[0].first==0 && s.trialEnd<=s.referenceThrough) {
             s.tick=s.trialEnd;
             s.dead=s.completed=s.converged=false;
@@ -524,7 +531,8 @@ static void launch() {
             s.tick=known.tick;
             s.dead=known.death>=0;
             s.deathTick=known.death;
-            s.completed=s.converged=false;
+            s.completed=false;
+            s.converged=known.converged;
             return;
         }
         return fastRestart();
@@ -600,7 +608,7 @@ static void repairStep(bool survived) {
         s.moved.push_back({in[s.culprit].time, f.press});
         if (!s.targets.empty()) { // el click movido tambien se vuelve a medir
             double now = in[s.culprit].time;
-            s.targets.push_back(now);
+            s.targets.push_back(in[s.culprit]);
             std::erase_if(s.results, [&](Result const& r) { return std::abs(r.time - (now - f.press)) < 0.01; });
             s.index = 0;
         }
@@ -705,7 +713,12 @@ void toggleEditorWindows() {
     auto& s = state();
     if (!inEditor() || busy()) return;
     s.showInEditor = !s.showInEditor;
-    s.objects.clear(); // la foto del nivel se toma al activar
+    s.tracking=s.showInEditor;
+    s.fresh=false;
+    if(s.tracking) {
+        s.objects=snapshot(activeLayer());
+        s.seen=levelHash(s.objects);
+    } else s.objects.clear();
     s.markersDirty = true;
     if (s.showInEditor && s.results.empty()) notify("Analyze this level in play mode first");
 }
@@ -868,10 +881,7 @@ void togglePlayback() {
     if (busy()) return stopBusy("Stopped");
     if (!canStart(activeLayer())) return;
     s.queue = s.macro.inputs;
-    s.directProjection = s.wantProjection;
-    s.framegaps = s.wantGaps;
-    s.wantGaps = false;
-    s.projection = s.wantProjection;
+    s.framegaps = s.projection = s.wantProjection;
     s.wantProjection = false;
     beginBusy(Mode::Play);
     restart();
@@ -884,20 +894,15 @@ void togglePlayback() {
 void stepBusy(GJBaseGameLayer* layer) {
     auto& s = state();
     if (s.mode == Mode::Play) {
-        // despues del replay, opcional: el mismo recorrido como proyecciones
-        if ((s.dead || s.completed) && !s.projection && !s.proj.empty() && PlayLayer::get() &&
+        bool finished=s.completed || (s.macro.end>0 && s.tick>=s.macro.end);
+        if (finished && !s.dead && !s.projection && !s.proj.empty() && PlayLayer::get() &&
             Mod::get()->getSettingValue<bool>("projections-in-replay")) {
-            s.projection = true;
-            restart();
-            return showProjectionCard(PlayLayer::get());
-        }
-        if ((s.dead || s.completed) && s.projection && !s.directProjection && !s.framegaps && PlayLayer::get()) {
-            projRemove(layer);
-            s.framegaps = true;
+            clearReplayHUD(layer);
+            s.framegaps=s.projection=true;
             restart();
             return showProjectionCard(layer);
         }
-        if (s.dead || s.completed) stopBusy(s.dead ? "The run died" : "Replay finished");
+        if (s.dead || finished) stopBusy(s.dead ? "The run died" : "Replay finished");
         return;
     }
     if (s.mode == Mode::Analyze && s.phase == 9) return verifyRoute();
@@ -906,8 +911,8 @@ void stepBusy(GJBaseGameLayer* layer) {
     int end = s.trialEnd;
     bool died = s.dead && s.deathTick < end;
     if (!died && !s.completed && !s.converged && !s.dead && s.tick < end) return;
-    if (!s.converged && !s.completed)
-        s.cache.remember({s.dead ? s.deathTick : -1, s.tick});
+    if (!s.completed)
+        s.cache.remember({s.dead ? s.deathTick : -1, s.tick, s.converged});
     if (!s.cache.hit) projEnd(!died);
 
     if (s.phase == 7) {
@@ -1038,7 +1043,8 @@ void stepBusy(GJBaseGameLayer* layer) {
                 std::sort(order.begin(), order.end());
                 std::vector<double> values;
                 for (auto const& [at, count] : order) values.push_back(static_cast<double>(count) / s.div);
-                s.notes[s.macro.inputs[s.follow].time] = sampleNote(values, r.window);
+                if (!r.stale && r.tag.empty() && *lo>0 && *hi<s.search->cap)
+                    s.notes[s.follow] = sampleNote(values, r.window);
             }
         }
     } else {
@@ -1054,8 +1060,10 @@ void stepBusy(GJBaseGameLayer* layer) {
             static_cast<double>(early) / s.div, static_cast<double>(late) / s.div, in.x, in.y});
         auto& added = s.results.back();
         auto split = r.split ? splitNote(r.ok, s.div) : std::string();
-        auto from = s.notes.count(added.time) ? s.notes[added.time] : std::string();
-        added.note = split + (!split.empty() && !from.empty() ? "\n" : "") + from;
+        if (!s.quick && in.down && !r.capped && !r.desync && added.valid()) {
+            if (!split.empty()) added.note=split;
+            else if (!r.split && s.notes.contains(s.index)) added.note=s.notes[s.index];
+        }
         added.fine = s.div > 1;
         added.mode = in.mode;
         added.x2 = in.x2; added.y2 = in.y2;
@@ -1111,7 +1119,7 @@ matjson::Value analysisJson() {
         auto o = matjson::Value::object();
         o["t"] = r.time; o["b"] = r.button; o["p1"] = r.p1; o["d"] = r.down; o["w"] = r.window;
         o["m"] = r.tag; o["e"] = r.early; o["l"] = r.late; o["x"] = r.x; o["y"] = r.y;
-        o["nt"] = r.note; o["fi"] = r.fine; o["md"] = r.mode; o["u"] = r.x2; o["v"] = r.y2; o["st"] = r.stale; o["sh"] = r.shift; o["dl"] = r.delta; o["cl"] = r.chainLo; o["ch"] = r.chainHi;
+        o["note128"] = r.note; o["fi"] = r.fine; o["md"] = r.mode; o["u"] = r.x2; o["v"] = r.y2; o["st"] = r.stale; o["sh"] = r.shift; o["dl"] = r.delta; o["cl"] = r.chainLo; o["ch"] = r.chainHi;
         o["checked"] = r.checked; o["buffered"] = r.buffered; o["joined"] = r.joined;
         o["different"] = r.routeChanged; o["holdTested"] = r.holdTested;
         o["needsHold"] = r.needsHold; o["holdChanged"] = r.holdChanged;
@@ -1142,7 +1150,7 @@ static void finish(GJBaseGameLayer* layer) {
     for (auto const& o : s.old) {
         if (s.targets.empty() || !o.stale) continue;
         bool again = std::any_of(s.results.begin(), s.results.end(), [&](Result const& r) {
-            return r.down == o.down && r.p1 == o.p1 && r.button == o.button && std::abs(r.time - r.shift - o.time) < 0.6;
+            return r.down == o.down && r.p1 == o.p1 && r.button == o.button && std::abs(r.time - r.shift - o.time) < 1.e-6;
         });
         if (!again) s.results.push_back(o);
     }
@@ -1150,11 +1158,11 @@ static void finish(GJBaseGameLayer* layer) {
     s.full = false;
     s.targets.clear();
     std::stable_sort(s.results.begin(), s.results.end(), [](Result const& x, Result const& y) { return x.time < y.time; });
+    limitNotes(s.results);
     updatePrecision();
-    if (s.quick) s.end = s.macro.end;
+    if (s.quick) { s.end=s.macro.end; s.markersDirty=true; }
     s.savedHash = inEditor() ? s.seen : 0;
-    if (whole) s.analyzed = s.macro;
-    else s.analyzed = {};
+    s.analyzed=s.macro;
     if (whole) { clearResume(layer->m_level); storeAnalysis(layer->m_level); }
     if (s.canRepair) { // copia de la macro original para deshacer
         auto path = macroPath(layer->m_level);
@@ -1183,25 +1191,32 @@ static void finish(GJBaseGameLayer* layer) {
 }
 
 // recalcula desde el primer click desactualizado (editor)
-void reanalyze() {
+static void measureEdits(std::set<size_t> const* picks) {
     auto& s = state();
     auto layer = activeLayer();
     if (busy() || !layer || !inEditor()) return;
     size_t first = 0;
     while (first < s.results.size() && !s.results[first].stale) ++first;
     if (first == s.results.size()) return notify("Nothing is outdated");
-    if (!canStart(layer)) return;
+    if(!s.analyzed.inputs.empty()) s.macro=s.analyzed;
+    else if (!canStart(layer)) return;
+    s.notes.clear();
     s.old = s.results;
     s.prior.clear();
     s.baseDiv = subDivision();
     s.div = 1;
     s.fixing = false;
     s.targets.clear();
-    for (auto const& r : s.results) if (r.stale) s.targets.push_back(r.time);
-    std::erase_if(s.results, [](Result const& r) { return r.stale; });
+    s.results.clear();
+    for(size_t i=0;i<s.old.size();++i) {
+        auto const& r=s.old[i];
+        if(r.stale && (!picks || picks->contains(i))) s.targets.push_back({r.time,r.button,r.p1,r.down});
+        else s.results.push_back(r);
+    }
+    if(s.targets.empty()) return;
     s.index = 0;
     s.autoReplay = false;
-    s.canRepair = Mod::get()->getSettingValue<std::string>("reactive") == "Repair";
+    s.canRepair = !picks && Mod::get()->getSettingValue<std::string>("reactive") == "Repair";
     s.end = s.macro.end;
     s.started = std::chrono::steady_clock::now();
     beginBusy(Mode::Analyze);
@@ -1226,6 +1241,9 @@ void reanalyze() {
     launch();
 }
 
+void reanalyze(){measureEdits(nullptr);}
+void reanalyzeLocal(std::set<size_t> const& picks){measureEdits(&picks);}
+
 void restoreMacro() {
     auto& s = state();
     auto layer = activeLayer();
@@ -1236,6 +1254,7 @@ void restoreMacro() {
     if (!std::filesystem::exists(orig, ec)) return notify("There is no repair to undo");
     std::filesystem::rename(orig, path, ec);
     s.last = load(layer->m_level);
+    s.analyzed={};
     s.cur = {};
     for (auto& r : s.results) r.stale = true;
     notify("Original macro restored");
@@ -1267,7 +1286,7 @@ void parseResults(matjson::Value root) {
         r.early = o["e"].asDouble().unwrapOr(0); r.late = o["l"].asDouble().unwrapOr(0);
         r.x = static_cast<float>(o["x"].asDouble().unwrapOr(0));
         r.y = static_cast<float>(o["y"].asDouble().unwrapOr(0));
-        r.note = o["nt"].asString().unwrapOr("");
+        r.note = o["note128"].asString().unwrapOr("");
         r.fine = o["fi"].asBool().unwrapOr(false);
         r.mode = static_cast<int>(o["md"].asInt().unwrapOr(0));
         r.x2 = static_cast<float>(o["u"].asDouble().unwrapOr(0));

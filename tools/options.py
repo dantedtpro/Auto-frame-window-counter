@@ -27,13 +27,12 @@ SECTIONS=[
 ("Analysis speed",[
  B("checkpoints","Verified checkpoints",True,"Play mode only. Starts each attempt from a checkpoint just before the click, checking that it repeats exactly. Far faster on long levels."),
  B("rejoin","Skip repeated gameplay",True,"Stops a trial after 12 consecutive physics ticks match the reference positions, vertical speeds and gravity after the changed input. Much faster."),
- B("reuse-previous","Reuse previous analysis",True,"When you analyze again in Normal or Max, starts from the edges already found and only checks around them. Turn off to measure everything from zero."),
+ B("reuse-previous","Reuse previous analysis",True,"Test previously measured edges first. Interior timings still require individual checks."),
  B("hide-level","Hide level while analyzing",True,"Stops drawing the level during analysis, which makes it faster."),
  I("speed-ms","Analysis budget (ms)",150,5,500,25,"Time to simulate trials before refreshing the screen. A larger value can speed up analysis but delays screen updates and cancellation. Accuracy stays the same."),
  B("done-sound","Sound when finished",True,"Plays a sound when an analysis ends.")]),
 ("Gameplay HUD",[
  B("overlay","Show HUD",True,"Show counters and timing details. Analysis progress remains visible when this is off."),
- B("hud-in-gameplay","Counters during gameplay",False,"Show counters in normal attempts until you watch a replay. After replay, re-enter the level or toggle this setting here to enable them again. Requires Show HUD."),
  F("scale","HUD scale",0.5,0.2,1.5,0.05,"Size of the counter text."),
  I("opacity","HUD opacity",200,30,255,15,"Transparency of the counter. 255 is solid."),
  B("death-report","Death reason",True,"Only when you die: how far off the failing click was. In ship, wave and swing it stays quiet unless your clicks match the macro pattern."),
@@ -55,9 +54,9 @@ SECTIONS=[
  S("precision-shows","Bottom number","Level shows the precision of the whole level. Running shows the precision of the clicks passed so far.","Level",["Level","Running"])]),
 ("Replay and sound",[
  B("auto-replay","Replay when finished",True,"When an analysis ends in play mode, the run is replayed right away with its frame windows."),
- B("projections-in-replay","Projections in replay",True,"Append Projections and Frame Gaps to replays and videos. Compare early, late and failed input trajectories, then see the space covered by the hitboxes."),
- B("projection-background","Plain projection background",True,"Dark background behind the level during projections. Turn off if something looks covered."),
- B("markers","Replay and editor rings",True,"Show window numbers at the click positions during replays and in the editor with Windows on. Hidden during normal attempts and projections."),
+ B("projections-in-replay","Frame Gaps in replay",True,"Play the hitbox map after a completed replay or recording."),
+ B("projection-background","Plain map background",True,"Darken the background behind Frame Gaps."),
+ B("markers","Replay and editor rings",True,"Show window numbers at the click positions during replays and in the editor with Windows on. Hidden during normal attempts and Frame Gaps."),
  B("rings-after-pass","Reveal rings on click",True,"On reveals each ring when the replay reaches that click. Off shows all rings from the start."),
  B("window-sound","Window sound",True,"Plays a sound when each frame window appears. Each size has its own sound."),
  F("sound-volume","Sound volume",1.0,0,2,0.1,"Volume of the window sounds.")]),
@@ -76,8 +75,8 @@ SECTIONS=[
  T("macro-folder","Extra macro folder","Paste the full path of another folder where you keep macros."),
  I("import-offset","Macro offset (frames)",0,-8,8,1,"Added to every imported input. The analysis already tries small offsets by itself."),
  B("fix-macros","Fix desynced macros",True,"If a macro or practice run dies on replay, moves single clicks by fractions of a frame until it passes, then measures it."),
- B("editor-auto","Analyze after playtest",False,"Analyzes by itself when you stop an editor playtest."),
- S("reactive","After an editor change","Mark flags affected clicks. Recalculate tests them again. Repair also shifts a failing click within the repair range and saves the macro. Use Undo repair to restore it.","Repair",["Mark","Recalculate","Repair"]),
+ B("editor-auto","Analyze after playtest",False,"Analyze a new editor playtest only when there are no results yet."),
+ S("reactive","After an editor change","Mark flags affected clicks. Recalculate tests them again. Repair only shifts inputs on manual Update windows. Automatic checks never edit the macro. Use Undo repair to restore it.","Repair",["Mark","Recalculate","Repair"]),
  I("repair-frames","Repair range (frames)",20,1,30,1,"How far Repair may move a click to survive.")]),
 ("Precision score",[
  F("respawn","Precision: respawn (s)",1,0,5,0.5,"Respawn time added to every attempt in the precision formula."),
@@ -89,7 +88,7 @@ KEYS=[("key-analyze","Analyze / cancel","F6","gameplay","Starts or cancels the a
  ("key-recalc","Recalculate outdated","F9","editor","Measures again the clicks affected by your edits."),
  ("key-video","Record video / cancel","F10","gameplay","Records the replay to MP4. Needs ffmpeg.exe.")]
 m=json.load(open('mod.json'))
-m['version']='v1.27.1'
+m['version']='v1.28.1'
 m['description']="Measures frame windows by replaying your run or a macro. For practice and analysis only."
 st={}
 for n,(sec,opts) in enumerate(SECTIONS):

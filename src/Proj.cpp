@@ -11,8 +11,6 @@ namespace afw {
 void projClear() {
     auto& s = state();
     s.gapReferenceSafe = false;
-    s.pathsByInput.clear();
-    s.branchPath.clear();
     s.gapMap.columns.clear();
     s.gapSpans.clear();
     s.gapTrial.clear();
@@ -36,14 +34,6 @@ void projTick(GJBaseGameLayer* layer) {
     if (!layer->m_player1) return;
     auto pos = layer->m_player1->getPosition();
     size_t t = static_cast<size_t>(s.tick);
-    if (s.mode == Mode::Play && s.projection && !s.framegaps) {
-        s.livePath[0].push_back({pos.x,pos.y,s.tick});
-        if (layer->m_gameState.m_isDualMode && layer->m_player2) {
-            auto p2=layer->m_player2->getPosition();
-            s.livePath[1].push_back({p2.x,p2.y,s.tick});
-        }
-        return;
-    }
     if (s.mode == Mode::Play && s.framegaps) {
         bool dual = layer->m_gameState.m_isDualMode && layer->m_player2;
         for (int i = 0; i < (dual ? 2 : 1); ++i) {
@@ -68,14 +58,6 @@ void projTick(GJBaseGameLayer* layer) {
     } else if (s.phase == 0 || s.phase == 7 || s.phase == 1 || s.phase == 10 || (s.phase == 2 && s.centeredRoute)) {
         if (s.quick || s.temporary || fastChecking()) return;
         if (s.phase == 7 && s.tick < s.probes[s.probeAt].press) return;
-        if ((s.phase==0 || s.phase==2) && s.search && !s.adapt && s.search->offset && s.tick<=s.trialEnd) {
-            auto const& input=s.macro.inputs[s.phase==2?s.follow:s.index];
-            double start=input.time+std::min(0.,double(s.search->offset)/s.div);
-            if (s.tick>=start-2 && (input.p1 || (layer->m_gameState.m_isDualMode && layer->m_player2))) {
-                auto pt=input.p1?pos:layer->m_player2->getPosition();
-                s.branchPath.push_back({pt.x,pt.y,s.tick});
-            }
-        }
         if (t < s.refPos.size() && std::abs(pos.y - s.refPos[t].y) >= .5f)
             s.trial.push_back({s.tick, pos.y});
         bool dual = layer->m_gameState.m_isDualMode && layer->m_player2;
@@ -87,11 +69,6 @@ void projTick(GJBaseGameLayer* layer) {
 
 void projEnd(bool survived) {
     auto& s = state();
-    if (!s.branchPath.empty() && s.search && (s.phase==0 || s.phase==2)) {
-        auto const& input=s.macro.inputs[s.phase==2?s.follow:s.index];
-        paths::collect(s.pathsByInput,paths::key(input),double(s.search->offset)/s.div,survived,s.branchPath);
-    }
-    s.branchPath.clear();
     if (s.phase == 5) s.gapReferenceSafe = survived;
     gaps::Sample prev[2]{};
     for (auto sample : s.gapTrial) {
@@ -134,8 +111,6 @@ void projBuild(GJGameLevel* level) {
     // Keep the old format readable. Bind the sidecar to the exact projection bytes.
     (void) utils::file::writeBinary(utf(projPath(level)), bytes);
     auto offset = bytes.size();
-    paths::encode(bytes,s.pathsByInput);
-    (void) utils::file::writeBinary(utf(projPath(level).replace_extension(".paths")), bytes);
     bytes.resize(offset + s.gapSpans.size() * sizeof(gaps::Span));
     if (!s.gapSpans.empty())
         std::memcpy(bytes.data() + offset, s.gapSpans.data(), bytes.size() - offset);
@@ -148,12 +123,6 @@ void projLoad(GJGameLevel* level) {
     if (!res) return;
     auto bytes = res.unwrap();
     if (bytes.empty() || bytes.size() % sizeof(State::Slice)) return;
-    auto curves = utils::file::readBinary(utf(projPath(level).replace_extension(".paths")));
-    if (curves) {
-        auto const& data = curves.unwrap();
-        if (data.size()>bytes.size() && std::memcmp(data.data(),bytes.data(),bytes.size())==0)
-            state().pathsByInput=paths::decode(data,bytes.size());
-    }
     auto extra = utils::file::readBinary(utf(projPath(level).replace_extension(".gaps")));
     if (extra) {
         auto data = extra.unwrap();
@@ -400,21 +369,9 @@ static CCNode* buildView(GJBaseGameLayer* layer) {
 
     auto root = CCNode::create();
     root->setID("projection"_spr);
-    if (s.framegaps) {
-        played = nullptr;
-        s_heard = -1;
-        buildGaps(root);
-        layer->m_objectLayer->addChild(root, 10000);
-        return root;
-    }
-    s.focusInput=SIZE_MAX;
-    auto alternatives = CCDrawNode::create();
-    alternatives->setID("branches");
-    root->addChild(alternatives,2);
-    auto front = CCDrawNode::create();
-    front->setID("front");
-    root->addChild(front,6);
-    s_heard = -1;
+    played=nullptr;
+    s_heard=-1;
+    buildGaps(root);
     layer->m_objectLayer->addChild(root, 10000);
     return root;
 }
@@ -422,7 +379,6 @@ static CCNode* buildView(GJBaseGameLayer* layer) {
 void projRemove(GJBaseGameLayer* layer) {
     played = nullptr;
     state().gapTrail.clear();
-    for (auto& line:state().livePath) line.clear();
     state().lastPlayed[0] = state().lastPlayed[1] = {};
 
     for (auto const& o : s_hidden) {
@@ -437,97 +393,12 @@ void projRemove(GJBaseGameLayer* layer) {
         if (auto old = layer->m_uiLayer->getChildByID("proj-hud"_spr)) old->removeFromParent();
 }
 
-static void drawClassic(GJBaseGameLayer* layer, CCNode* view) {
-    auto& s = state();
-    auto branches = static_cast<CCDrawNode*>(view->getChildByID("branches"));
-    auto front = static_cast<CCDrawNode*>(view->getChildByID("front"));
-    auto focus = std::lower_bound(s.results.begin(),s.results.end(),s.tick-16,
-        [](Result const& r, int t){ return r.time<t; });
-    if (focus!=s.results.end()) {
-        auto upcoming = std::lower_bound(focus,s.results.end(),s.tick,
-            [](Result const& r, int t){ return r.time<t; });
-        if (upcoming!=s.results.end() && upcoming->time<=s.tick+12) focus=upcoming;
-    }
-    size_t index = focus-s.results.begin();
-    if (s.focusInput!=index) {
-        s.focusInput=index;
-        branches->clear();
-        ccColor4F colors[]={{.12f,.88f,1,1},{1,.78f,.12f,1},{1,.22f,.22f,1}};
-        for (auto it=focus; it!=s.results.end() && it->time==focus->time; ++it) {
-            auto curves=s.pathsByInput.find(paths::key(*it));
-            if (curves==s.pathsByInput.end() || it->stale) continue;
-            for (int k=0;k<3;++k) {
-                auto const& curve=curves->second[k];
-                auto const& pts=curve.points;
-                if (pts.empty()) continue;
-                auto color=colors[k];
-                for (size_t j=1;j<pts.size();++j) {
-                    auto a=pts[j-1], b=pts[j];
-                    if (!paths::connected(a,b) || (k==2 && j%8>=5)) continue;
-                    branches->drawSegment({a.x,a.y},{b.x,b.y},1.15f,color);
-                }
-                double when=it->time+curve.shift;
-                auto marker=std::lower_bound(pts.begin(),pts.end(),when,
-                    [](paths::Point p,double t){return p.tick<t;});
-                if (marker!=pts.end() && when>=pts.front().tick) {
-                    auto pos=*marker;
-                    if(marker!=pts.begin() && paths::connected(*(marker-1),pos)) {
-                        float fraction=float(pos.tick-when);
-                        pos.x+=((marker-1)->x-pos.x)*fraction;
-                        pos.y+=((marker-1)->y-pos.y)*fraction;
-                    }
-                    branches->drawCircle({pos.x,pos.y},3.f,{0,0,0,0},.9f,color,16);
-                }
-                if (k==2) {
-                    auto a=pts.back();
-                    for(float d:{-4.f,4.f})
-                        branches->drawSegment({a.x-4,a.y-d},{a.x+4,a.y+d},1.f,color);
-                }
-            }
-        }
-    }
-    front->clear();
-    bool dual=layer->m_gameState.m_isDualMode && layer->m_player2;
-    for(int n=0;n<(dual?2:1);++n) {
-        auto& line=s.livePath[n];
-        if(line.empty()) continue;
-        if(line.size()>160) line.erase(line.begin(),line.end()-100);
-        auto it=std::lower_bound(s.queue.begin(),s.queue.end(),line.front().tick,
-            [](Input const& in,int t){return in.time<t;});
-        bool held=false;
-        for(auto prev=it;prev!=s.queue.begin();) {
-            --prev;
-            if(prev->p1==(!n) && prev->button==1) {held=prev->down; break;}
-        }
-        ccColor4F white{1,1,1,1};
-        for(size_t j=0;j<line.size();++j) {
-            auto b=line[j];
-            for(;it!=s.queue.end() && it->time<=b.tick;++it) {
-                if(it->p1!=(!n)) continue;
-                if(it->button==1) held=it->down;
-                if (it->time<=b.tick-1) continue;
-                if(it->down) front->drawDot({b.x,b.y},3.1f,white);
-                else front->drawCircle({b.x,b.y},3.f,{0,0,0,0},.9f,white,18);
-            }
-            if(j && paths::connected(line[j-1],b)) {
-                auto a=line[j-1];
-                white.a=std::clamp(1.f-(s.tick-b.tick)/96.f,0.f,1.f);
-                front->drawSegment({a.x,a.y},{b.x,b.y},held?1.4f:.65f,white);
-            }
-        }
-        auto r=boxOf(n?layer->m_player2:layer->m_player1);
-        CCPoint c[]={{r.x,r.y},{r.x+r.w,r.y},{r.x+r.w,r.y+r.h},{r.x,r.y+r.h}};
-        for(int k=0;k<4;++k) front->drawSegment(c[k],c[(k+1)%4],.65f,{1,1,1,.9f});
-    }
-}
-
 // en cada frame: rastro del jugador y, a la izquierda, solo los numeros con el color de su banda
 void projFrame(GJBaseGameLayer* layer) {
     auto& s = state();
     auto view = layer->m_objectLayer->getChildByID("projection"_spr);
     if (!view) view = buildView(layer);
-    if (s.framegaps) drawGaps(layer, view);
-    else drawClassic(layer, view);
+    drawGaps(layer, view);
     if (!layer->m_uiLayer) return;
     auto hud = layer->m_uiLayer->getChildByID("proj-hud"_spr);
     if (!hud) {
@@ -541,32 +412,6 @@ void projFrame(GJBaseGameLayer* layer) {
             hud->addChild(label);
         }
         layer->m_uiLayer->addChild(hud, 1500);
-    }
-    if (!s.framegaps) {
-        auto panel=hud->getChildByID("timing");
-        float width=std::min(344.f,CCDirector::get()->getWinSize().width-20.f);
-        if(!panel) {
-            panel=CCLayerColor::create({10,18,30,220},width,22);
-            panel->setID("timing");
-            panel->setPosition({(CCDirector::get()->getWinSize().width-width)*.5f,5.f});
-            auto title=CCLabelBMFont::create("", "bigFont.fnt");
-            title->setPosition({width*.5f,11.f});
-            panel->addChild(title,1,20);
-            hud->addChild(panel);
-        }
-        panel->setVisible(s.focusInput<s.results.size());
-        if(s.focusInput<s.results.size()) {
-            auto const& r=s.results[s.focusInput];
-            auto title=static_cast<CCLabelBMFont*>(panel->getChildByTag(20));
-            auto timing=r.stale?std::string("Outdated"):!r.valid()?std::string("Unmeasured"):
-                fmt::format("-{:.2f}f  /  +{:.2f}f{}",r.early,r.late,r.tag);
-            auto info=fmt::format("P{}  {}   {}    {}  {}",r.p1?1:2,
-                r.down?"Press":"Release",timing,r.down && !r.stale?r.classification():"",r.traits());
-            if(info!=title->getString()) {
-                title->setString(info.c_str());
-                title->setScale(std::min(.39f,(width-14.f)/std::max(1.f,title->getContentSize().width)));
-            }
-        }
     }
     while (counted<s.results.size() && s.results[counted].time<=s.tick) {
         auto const& r=s.results[counted++];
@@ -596,17 +441,14 @@ void projFrame(GJBaseGameLayer* layer) {
     }
 }
 
-static void startProjection(bool framegaps) {
+void framegapsReplay() {
     auto& s = state();
     if (busy() || !PlayLayer::get()) return;
     if (s.proj.empty()) return Notification::create("Analyze the level first", NotificationIcon::Info)->show();
     s.wantProjection = true;
-    s.wantGaps = framegaps;
     togglePlayback();
-    s.wantProjection = s.wantGaps = false;
+    s.wantProjection = false;
 }
 
-void projectionReplay() { startProjection(false); }
-void framegapsReplay() { startProjection(true); }
 
 } // namespace afw

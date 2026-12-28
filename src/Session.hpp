@@ -5,13 +5,13 @@
 #include "AnalysisPlan.hpp"
 #include "Optimizer.hpp"
 #include "Framegaps.hpp"
-#include "Paths.hpp"
 #include "Precision.hpp"
 #include "Coach.hpp"
 #include "Diff.hpp"
 #include "Notes.hpp"
 #include "Report.hpp"
 #include <map>
+#include <set>
 #include <array>
 #include <chrono>
 #include <filesystem>
@@ -99,7 +99,6 @@ struct State {
 
     Run analyzed, optimized;
     opt::Search optimization;
-    bool quietAfterReplay = false;
     Run cur, last, macro;     // macro = copia que se reproduce
     std::vector<Input> queue; // inputs de esta pasada
     size_t next = 0;
@@ -118,7 +117,7 @@ struct State {
 
     std::vector<Obj> objects; // foto del nivel (editor)
     uint64_t seen = 0, savedHash = 0;
-    int changedId = 0;
+    bool tracking = false;
     std::vector<Result> old;
     std::vector<Fix> fixes;
     size_t fix = 0;
@@ -131,8 +130,8 @@ struct State {
     std::vector<std::pair<double, double>> moved; // {tiempo nuevo, corrimiento}
     cocos2d::CCPoint camera;
     float zoom = 1;
-    std::map<double, std::string> notes; // nota pendiente por tiempo del click
-    std::vector<double> targets; // solo estos clicks (al editar)
+    std::map<size_t, std::string> notes; // nota pendiente por tiempo del click
+    std::vector<Input> targets; // solo estos clicks (al editar)
     bool held[2][4] = {};        // botones apretados en el intento
     bool out = false;            // el ultimo click quedo fuera de su ventana
     bool showInEditor = false;   // ventanas visibles en el editor (se apaga al salir)
@@ -155,9 +154,6 @@ struct State {
     std::vector<std::pair<int, float>> trial;
     std::vector<cocos2d::CCPoint> refPos;
     std::array<float, 512> mine{};                  // tus ultimas alturas
-    paths::Archive pathsByInput;
-    std::vector<paths::Point> branchPath, livePath[2];
-    size_t focusInput = SIZE_MAX;
     gaps::Map gapMap;
     std::vector<gaps::Span> gapSpans;
     std::vector<gaps::Sample> gapTrial, gapTrail;
@@ -188,7 +184,6 @@ struct State {
     size_t shortened = 0;
     double tapEnd = 0;
     std::vector<size_t> measured;
-    bool directProjection = false, wantGaps = false;
     StartPosObject* startPos = nullptr;
     int align = 0, bestTick = -1; // macro offset search
     double bestOffset = 0;
@@ -225,6 +220,7 @@ float progress();
 void loadResults(GJGameLevel* level);
 void updatePrecision();
 void reanalyze();
+void reanalyzeLocal(std::set<size_t> const& picks);
 void watchLevel();
 void toggleEditorWindows();
 void quickAnalysis();
@@ -255,7 +251,6 @@ std::string corridorReport();
 void projFrame(GJBaseGameLayer* layer);
 void projRemove(GJBaseGameLayer* layer);
 void clearRings(GJBaseGameLayer* layer);
-void projectionReplay();
 void framegapsReplay();
 void showProjectionCard(GJBaseGameLayer* layer);
 void restoreMacro();

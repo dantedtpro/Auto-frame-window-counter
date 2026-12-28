@@ -15,7 +15,7 @@ struct Key {
     std::array<std::pair<std::size_t,double>,4> edits{};
     auto operator<=>(Key const&) const = default;
 };
-struct Outcome { int death, tick; };
+struct Outcome { int death, tick; bool converged=false; };
 struct Cache {
     std::map<Key,Outcome> results;
     Key key;

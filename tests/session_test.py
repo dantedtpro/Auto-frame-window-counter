@@ -8,7 +8,6 @@ def cut(t,a,b):return t[t.index(a):t.index(b,t.index(a))]
 t='''#include <bits/stdc++.h>
 #include "AnalysisPlan.hpp"
 #include "TrialCache.hpp"
-#include "Paths.hpp"
 #include "Optimizer.hpp"
 #include "Framegaps.hpp"
 #include "Analyzer.hpp"
@@ -177,6 +176,23 @@ int main(int argc,char**){
  launch();
  assert(s.queue.size()==2 && !s.queue.back().down && s.queue.back().time==6.);
  assert(s.macro.inputs.size()==1);
+ // Simultaneous P2, P1 and release must not share an editor target.
+ s=State{};
+ s.macro.end=500;
+ s.quick=true;
+ s.mode=Mode::Analyze;
+ s.macro.inputs={{100.,1,false,true},{100.,1,true,true},{100.,1,true,false},{200.,1,true,true}};
+ s.targets={{100.,1,true,true}};
+ assert(prepare() && s.index==1 && s.measured.size()==1);
+ ++s.index;
+ assert(!prepare());
+ s=State{};
+ s.macro.end=500;
+ s.macro.inputs={{20.75,1,true,false},{22.,1,true,true},{23.25,1,true,true}};
+ s.div=1;
+ makeSearch(1);
+ assert(s.search->lo==-1 && s.search->hi==1);
+
 }
 '''
 with tempfile.TemporaryDirectory() as d:

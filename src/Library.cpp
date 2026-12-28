@@ -14,7 +14,7 @@ static uint64_t runId(Run const& run) {
                           static_cast<int64_t>(in.p1 * 2 + in.down)})
             h = (h ^ static_cast<uint64_t>(v)) * 1099511628211ull;
     auto mod = Mod::get();
-    auto text = fmt::format("v127|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", measureLimit(), mod->getSettingValue<std::string>("precision"),
+    auto text = fmt::format("v128|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", measureLimit(), mod->getSettingValue<std::string>("precision"),
         mod->getSettingValue<std::string>("subframe"), mod->getSettingValue<double>("cbf-up-to"),
         mod->getSettingValue<int64_t>("survive-frames"), mod->getSettingValue<int64_t>("margin-frames"),
         mod->getSettingValue<std::string>("release-mode"), mod->getSettingValue<bool>("until-next"),
@@ -55,7 +55,6 @@ void saveResume(GJGameLevel* level) {
     append(header,sizeof(header));
     append(spans.data(),spans.size()*sizeof(gaps::Span));
     append(s.samples.data(),s.samples.size()*sizeof(gaps::Range));
-    paths::encode(data,s.pathsByInput);
     auto file=resumePath(level);
     if(utils::file::writeBinary(utf(fs::path(file).replace_extension(".partial")),data).isOk())
         write(file,root);
@@ -106,7 +105,6 @@ bool resumeAnalysis(GJGameLevel* level) {
     }
     s.samples.resize(header[3]);
     if(header[3]) std::memcpy(s.samples.data(),data.data()+at,header[3]*sizeof(gaps::Range));
-    s.pathsByInput=paths::decode(data,at+header[3]*sizeof(gaps::Range));
     return true;
 }
 

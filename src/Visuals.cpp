@@ -26,9 +26,7 @@ static bool listed(Result const& r) {
 
 static bool watching() {
     if (inEditor()) return LevelEditorLayer::get()->m_playbackMode == PlaybackMode::Playing;
-    return state().mode == Mode::Play ||
-        (state().mode == Mode::Record && !state().quietAfterReplay &&
-         setting<bool>("hud-in-gameplay") && !state().temporary);
+    return state().mode == Mode::Play;
 }
 
 // precision acumulada hasta el ultimo click pasado, en % de la del nivel (se recalcula solo si cambia)
@@ -147,9 +145,9 @@ static void drawBar(CCNode* parent) {
 static void drawNote(CCNode* hud, float scale) {
     auto& s = state();
     Result const* found = nullptr;
-    if (s.mode != Mode::Analyze && setting<bool>("show-notes"))
+    if (s.mode == Mode::Play && setting<bool>("show-notes"))
         for (auto const& r : s.results)
-            if (!r.note.empty() && passed(r) && s.tick - r.time <= setting<double>("note-seconds") * 240 &&
+            if (!r.stale && !r.note.empty() && passed(r) && s.tick - r.time <= setting<double>("note-seconds") * 240 &&
                 (!found || r.time > found->time)) found = &r;
     auto text = found ? found->note : std::string();
     auto node = hud->getChildByID("note");
@@ -160,7 +158,7 @@ static void drawNote(CCNode* hud, float scale) {
     node->setUserObject(CCString::create(text));
     hud->addChild(node);
     auto win = CCDirector::get()->getWinSize();
-    float y = win.height - 3, height = 26.f * scale;
+    float y = win.height - 23, height = 28.f * scale;
     size_t start = 0;
     while (start < text.size()) {
         auto end = std::min(text.find('\n', start), text.size());
@@ -170,6 +168,7 @@ static void drawNote(CCNode* hud, float scale) {
         for (size_t i = 0; i < line.size();) {
             bool number = line[i] == '(';
             size_t next = number ? line.find(')', i) + 1 : line.find('(', i);
+            if (next<=i) next=line.size();
             next = std::min(next, line.size());
             auto label = CCLabelBMFont::create(line.substr(i, next - i).c_str(), "bigFont.fnt");
             if (number) label->setColor(tierColor(tierOf(std::atof(line.c_str() + i + 1))));
@@ -180,9 +179,9 @@ static void drawNote(CCNode* hud, float scale) {
             row->addChild(label);
             i = next;
         }
-        float fit = std::min(1.f, win.width * 0.62f / std::max(x, 1.f));
+        float fit = std::min(1.f, win.width * 0.68f / std::max(x, 1.f));
         row->setScale(fit);
-        row->setPosition({win.width - 4 - x * fit, y});
+        row->setPosition({win.width * .59f - x * fit * .5f, y});
         node->addChild(row);
         y -= height;
         start = end + 1;
@@ -202,7 +201,7 @@ void refreshVisuals(GJBaseGameLayer* layer) {
     // jugando normal: nada de HUD ni aros, solo el texto al morir
     if (s.mode == Mode::Record && s.introLeft <= 0 && !inEditor() && !watching()) {
         if (!s.idle) {
-            if (auto hud = parent->getChildByID("hud"_spr)) hud->setVisible(false);
+            clearReplayHUD(layer);
             drawBar(parent);
             s.idle = true;
         }
@@ -315,25 +314,25 @@ void refreshVisuals(GJBaseGameLayer* layer) {
         bool on = counters && i < tiers() && bands()[i].on;
         put(fmt::format("tier-{}", i), on ? tierShort(i) + (colon ? ":" : "") : "", {4.f, y}, {0.f, 1.f}, tierColor(i), 1.f);
         put(fmt::format("num-{}", i), on ? std::to_string(count[i]) : "",
-            {column, y - line / 2}, {0.f, 0.5f}, i == hot ? ccColor3B{255, 255, 255} : tierColor(i), i == hot ? pulse : 1.f);
+            {column, y - line / 2}, {0.f, 0.5f}, i == hot ? ccColor3B{255, 248, 232} : tierColor(i), i == hot ? pulse : 1.f);
         if (on) y -= step;
     }
     // ms y Hz del ultimo click: aparece, dura y se reemplaza
     bool show = has && setting<bool>("show-ms") && last &&
         s.tick - last->time <= setting<double>("ms-seconds") * 240;
     double ms = show ? last->window * 1000.0 / 240.0 : 0;
-    put("ms", show ? fmt::format("{:.2f}ms", ms) : "", {4.f, y}, {0.f, 1.f}, {200, 200, 200}, 1.f);
-    put("hz", show && ms > 0 ? fmt::format("{:.0f}Hz", 1000.0 / ms) : "", {4.f, y - line}, {0.f, 1.f}, {200, 200, 200}, 1.f);
+    put("ms", show ? fmt::format("{:.2f}ms", ms) : "", {4.f, y}, {0.f, 1.f}, {221, 210, 202}, 1.f);
+    put("hz", show && ms > 0 ? fmt::format("{:.0f}Hz", 1000.0 / ms) : "", {4.f, y - line}, {0.f, 1.f}, {221, 210, 202}, 1.f);
 
     bool precisionOn = has && s.lstar > 0 && setting<bool>("show-precision");
     std::pair<double, double> prefix = precisionOn ? prefixPrecision() : std::pair<double, double>{};
     bool running = setting<std::string>("precision-shows") == "Running";
     put("lstar", precisionOn ? fmt::format("{:.2f}", running ? prefix.second : s.lstar) : "",
-        {4.f, 3.f}, {0.f, 0.f}, {255, 255, 255}, 1.f);
+        {4.f, 3.f}, {0.f, 0.f}, {255, 248, 232}, 1.f);
     put("share", precisionOn ? fmt::format("{:.2f}%", prefix.first) : "",
-        {4.f, 3.f + line}, {0.f, 0.f}, {255, 255, 255}, 1.f);
+        {4.f, 3.f + line}, {0.f, 0.f}, {255, 248, 232}, 1.f);
 
-    put("percent", "", {0.f, 0.f}, {0.f, 0.f}, {255, 255, 255}, 1.f); // queda el porcentaje normal de GD
+    put("percent", "", {0.f, 0.f}, {0.f, 0.f}, {255, 248, 232}, 1.f); // queda el porcentaje normal de GD
 
     drawNote(hud, scale);
 
@@ -357,7 +356,7 @@ void refreshVisuals(GJBaseGameLayer* layer) {
     auto info = static_cast<CCLabelBMFont*>(hud->getChildByID("info"));
     put("info", recording() || s.mode == Mode::Record ? "" : overlayText(),
         analyzing ? CCPoint{win.width / 2, 36.f} : CCPoint{win.width - 4, 3.f},
-        analyzing ? CCPoint{0.5f, 0.5f} : CCPoint{1.f, 0.f}, {255, 255, 255}, 0.55f);
+        analyzing ? CCPoint{0.5f, 0.5f} : CCPoint{1.f, 0.f}, {255, 248, 232}, 0.55f);
     info->setScale(analyzing ? 0.36f : scale * 0.55f);
     info->setOpacity(255);
     info->setAlignment(kCCTextAlignmentCenter);
@@ -385,14 +384,6 @@ void showProjectionCard(GJBaseGameLayer* layer) {
         line(state().gapSpans.empty() ? "Reanalyze to show failed paths" :
              "Reached before a later death", .33f, .44f, {255,145,115});
         line("The path actually played", .21f, .68f, {40,174,255});
-    } else {
-        line("Input projections",.82f,.9f,{255,255,255});
-        line("Early input  /  survived",.62f,.56f,{35,223,255});
-        line("Late input  /  survived",.5f,.56f,{255,200,30});
-        line("Dashed path  /  last tick before death",.38f,.53f,{255,80,80});
-        line("White trail thickens while held",.23f,.47f,{255,255,255});
-        line(state().pathsByInput.empty()?"Reanalyze to capture alternative paths":
-             "Filled dot = press     Ring = release",.13f,.4f,{180,205,225});
     }
     parent->addChild(card, 2000);
     if (state().mode == Mode::Play) stopSong();
@@ -420,17 +411,17 @@ void showIntro(GJBaseGameLayer* layer) {
     auto sub = measureLimit();
     auto mode = setting<std::string>("subframe");
     int div = mode == "1/2" ? 2 : mode == "1/4" ? 4 : mode == "1/8" ? 8 : mode == "1/16" ? 16 : 1;
-    line(title.empty() ? std::string(layer->m_level->m_levelName) : title, left, h * 0.80f, 0.9f, 0, {255, 255, 255}, lw);
-    line(setting<std::string>("intro-subtitle"), left, h * 0.70f, 0.9f, 0, {255, 255, 255}, lw);
-    line(div > 1 ? "CBF Timings" : "Timings", left, h * 0.50f, 0.9f, 0, {255, 255, 255}, lw);
-    line(fmt::format("Counter ({}F)", sub), left, h * 0.40f, 0.9f, 0, {255, 255, 255}, lw);
-    line(fmt::format("@{}HzP", 240 * div), left, h * 0.30f, 0.9f, 0, {255, 255, 255}, lw);
+    line(title.empty() ? std::string(layer->m_level->m_levelName) : title, left, h * 0.80f, 0.9f, 0, {255, 248, 232}, lw);
+    line(setting<std::string>("intro-subtitle"), left, h * 0.70f, 0.9f, 0, {255, 248, 232}, lw);
+    line(div > 1 ? "CBF Timings" : "Timings", left, h * 0.50f, 0.9f, 0, {255, 248, 232}, lw);
+    line(fmt::format("Counter ({}F)", sub), left, h * 0.40f, 0.9f, 0, {255, 248, 232}, lw);
+    line(fmt::format("@{}HzP", 240 * div), left, h * 0.30f, 0.9f, 0, {255, 248, 232}, lw);
     line("(Precision is not Difficulty)", left, h * 0.14f, 0.55f, 0, {140, 140, 140}, lw);
     line(s.lstar > 0 ? fmt::format("Raw Precision ({:.0f}h): {:.2f}", setting<double>("target-hours"), s.lstar) : "",
-        left, h * 0.06f, 0.55f, 0, {255, 255, 255}, lw);
+        left, h * 0.06f, 0.55f, 0, {255, 248, 232}, lw);
     if (setting<bool>("intro-legend")) {
         float x = win.width - 4, rw = win.width * 0.43f, row = h / 19.5f, y = h - row * 0.6f;
-        line(div > 1 ? "240Hz \"Frames\" w/ CBF" : "240Hz \"Frames\"", x, y, 0.4f, 1, {255, 255, 255}, rw);
+        line(div > 1 ? "240Hz \"Frames\" w/ CBF" : "240Hz \"Frames\"", x, y, 0.4f, 1, {255, 248, 232}, rw);
         for (int i = tiers() - 1; i >= 0; --i) {
             y -= row;
             auto const& b = bands()[i];

@@ -5,7 +5,7 @@
   },
   "id": "dantedtpro.auto-frame-window",
   "name": "Auto Frame Window Counter",
-  "version": "v1.27.1",
+  "version": "v1.28.1",
   "developer": "dantedtpro",
   "description": "Measures frame windows by replaying your run or a macro. For practice and analysis only.",
   "settings": {
@@ -156,7 +156,7 @@
     },
     "reuse-previous": {
       "name": "Reuse previous analysis",
-      "description": "When you analyze again in Normal or Max, starts from the edges already found and only checks around them. Turn off to measure everything from zero.",
+      "description": "Test previously measured edges first. Interior timings still require individual checks.",
       "type": "bool",
       "default": true
     },
@@ -189,12 +189,6 @@
       "description": "Show counters and timing details. Analysis progress remains visible when this is off.",
       "type": "bool",
       "default": true
-    },
-    "hud-in-gameplay": {
-      "name": "Counters during gameplay",
-      "description": "Show counters in normal attempts until you watch a replay. After replay, re-enter the level or toggle this setting here to enable them again. Requires Show HUD.",
-      "type": "bool",
-      "default": false
     },
     "scale": {
       "name": "HUD scale",
@@ -339,20 +333,20 @@
       "default": true
     },
     "projections-in-replay": {
-      "name": "Projections in replay",
-      "description": "Append Projections and Frame Gaps to replays and videos. Compare early, late and failed input trajectories, then see the space covered by the hitboxes.",
+      "name": "Frame Gaps in replay",
+      "description": "Play the hitbox map after a completed replay or recording.",
       "type": "bool",
       "default": true
     },
     "projection-background": {
-      "name": "Plain projection background",
-      "description": "Dark background behind the level during projections. Turn off if something looks covered.",
+      "name": "Plain map background",
+      "description": "Darken the background behind Frame Gaps.",
       "type": "bool",
       "default": true
     },
     "markers": {
       "name": "Replay and editor rings",
-      "description": "Show window numbers at the click positions during replays and in the editor with Windows on. Hidden during normal attempts and projections.",
+      "description": "Show window numbers at the click positions during replays and in the editor with Windows on. Hidden during normal attempts and Frame Gaps.",
       "type": "bool",
       "default": true
     },
@@ -470,13 +464,13 @@
     },
     "editor-auto": {
       "name": "Analyze after playtest",
-      "description": "Analyzes by itself when you stop an editor playtest.",
+      "description": "Analyze a new editor playtest only when there are no results yet.",
       "type": "bool",
       "default": false
     },
     "reactive": {
       "name": "After an editor change",
-      "description": "Mark flags affected clicks. Recalculate tests them again. Repair also shifts a failing click within the repair range and saves the macro. Use Undo repair to restore it.",
+      "description": "Mark flags affected clicks. Recalculate tests them again. Repair only shifts inputs on manual Update windows. Automatic checks never edit the macro. Use Undo repair to restore it.",
       "type": "string",
       "default": "Repair",
       "one-of": [

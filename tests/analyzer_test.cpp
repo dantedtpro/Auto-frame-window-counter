@@ -18,6 +18,10 @@ int main() {
     Search d(-5, 5, 8, Precision::Normal); d.report(false);
     Search g(-5, 5, 20, Precision::Max);
     while (!g.done) g.report(g.offset == 0 || g.offset == 3);
+    Search seeded(-8,8,30,Precision::Max);
+    seeded.seed[1]=4;
+    while(!seeded.done) seeded.report(seeded.offset==0 || seeded.offset==3 || seeded.offset==4);
+    if(!seeded.split || seeded.count()!=3 || seeded.ok.contains(1)) return 1;
     int reuse = 0, plain = 0; // con bordes previos (buenos o malos) el resultado no cambia
     for (auto mode : {Precision::Normal, Precision::Max})
     for (int a = 0; a <= 12; ++a) for (int b = 0; b <= 12; ++b)

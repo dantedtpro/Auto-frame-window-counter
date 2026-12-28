@@ -136,6 +136,10 @@ class $modify(PlayLayer) {
     }
 
     void resetLevel() {
+        auto& session=afw::state();
+        if (session.mode==afw::Mode::Play && !session.resetting)
+            return afw::stopBusy(nullptr); // stopBusy performs one guarded reset
+
         afw::closeAttempt(false);
         afw::startAttempt();
         PlayLayer::resetLevel();
@@ -214,6 +218,7 @@ class $modify(PlayLayer) {
         afw::closeAttempt(false);
         afw::save(m_level, afw::state().last);
         afw::saveResults(m_level);
+        afw::clearReplayHUD(this);
         PlayLayer::onQuit();
     }
 };

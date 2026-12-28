@@ -48,6 +48,7 @@ inline double expectedTime(std::vector<Timing> const& list, double L, Model cons
         double p = m.linked ? chain.step(s, x.seconds) : std::erf(s / std::sqrt(2.0));
         failTime += t * reach * (1 - p);
         reach *= p;
+        if (reach==0) return std::numeric_limits<double>::infinity();
         last = t;
     }
     if (reach <= 0) return std::numeric_limits<double>::infinity();
@@ -61,6 +62,7 @@ inline double precision(std::vector<Timing> const& list, Model const& m = {}) {
     if (hi >= 1e9) return 0; // no se puede alcanzar (revisar nervios/fatiga)
     for (int k = 0; k < 100; ++k) {
         double mid = (lo + hi) / 2;
+        if(mid==lo || mid==hi) break;
         (expectedTime(list, mid, m) > m.target ? lo : hi) = mid;
     }
     return hi;
