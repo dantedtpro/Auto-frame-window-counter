@@ -1,6 +1,7 @@
 #pragma once
 #include <Geode/Geode.hpp>
 #include "Analyzer.hpp"
+#include "Framegaps.hpp"
 #include "Precision.hpp"
 #include "Coach.hpp"
 #include "Diff.hpp"
@@ -127,6 +128,10 @@ struct State {
     std::vector<std::pair<int, float>> trial;
     std::vector<cocos2d::CCPoint> refPos;
     std::array<float, 512> mine{};                  // tus ultimas alturas
+    gaps::Map gapMap;
+    std::vector<gaps::Span> gapSpans;
+    std::vector<gaps::Box> gapTrial, gapTrail;
+    bool framegaps = false, gapReferenceSafe = false;
     bool projection = false, wantProjection = false;
     bool allowMusic = false;
     std::vector<float> refLift;

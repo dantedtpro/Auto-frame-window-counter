@@ -23,7 +23,7 @@ SECTIONS=[("Analysis",[
  I("speed-ms","Analysis ms per frame",150,5,500,25,"Time spent analyzing for every frame drawn. Higher is faster but the game looks choppy."),
  B("done-sound","Sound when finished",True,"Plays a sound when an analysis ends."),
  B("projection-background","Projections: plain background",True,"Dark background behind the level during projections. Turn off if something looks covered."),
- B("projections-in-replay","Projections in replay",True,"The replay (and the video) ends with a title card and a second run on a plain layout showing the safe path: red for the centre, sky blue for the hitbox, green and white for the player."),
+ B("projections-in-replay","Projections in replay",True,"Append Accurate Gaps and then Framegaps to replays and videos. Framegaps shows surviving hitboxes in green, failed paths in salmon, other areas in red and the actual path in blue."),
  B("auto-replay","Replay when finished",True,"When an analysis ends in play mode, the run is replayed right away with its frame windows."),
  B("weird-patterns","Find weird click patterns",True,"Checks each window with the previous click early, centred and late. Only when it changes, measures more positions and writes a note such as Rises after or Cycles."),
  B("reuse-previous","Reuse previous analysis",True,"When you analyze again in Normal or Max, starts from the edges already found and only checks around them. Turn off to measure everything from zero."),
@@ -81,7 +81,7 @@ KEYS=[("key-analyze","Analyze / cancel","F6","gameplay","Starts or cancels the a
  ("key-recalc","Recalculate outdated","F9","editor","Measures again the clicks affected by your edits."),
  ("key-video","Record video / cancel","F10","gameplay","Records the replay to MP4. Needs ffmpeg.exe.")]
 m=json.load(open('mod.json'))
-m['version']='v1.0.0'
+m['version']='v1.23.0'
 m['description']="Measures frame windows by replaying your run or a macro. For practice and analysis only."
 st={}
 for n,(sec,opts) in enumerate(SECTIONS):

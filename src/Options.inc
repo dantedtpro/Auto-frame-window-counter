@@ -16,7 +16,7 @@
 {"speed-ms", 'i', "Analysis ms per frame", "Time spent analyzing for every frame drawn. Higher is faster but the game looks choppy.", "", 25, 5, 500},
 {"done-sound", 'b', "Sound when finished", "Plays a sound when an analysis ends.", "", 0, 0, 0},
 {"projection-background", 'b', "Projections: plain background", "Dark background behind the level during projections. Turn off if something looks covered.", "", 0, 0, 0},
-{"projections-in-replay", 'b', "Projections in replay", "The replay (and the video) ends with a title card and a second run on a plain layout showing the safe path: red for the centre, sky blue for the hitbox, green and white for the player.", "", 0, 0, 0},
+{"projections-in-replay", 'b', "Projections in replay", "Append Accurate Gaps and then Framegaps to replays and videos. Framegaps shows surviving hitboxes in green, failed paths in salmon, other areas in red and the actual path in blue.", "", 0, 0, 0},
 {"auto-replay", 'b', "Replay when finished", "When an analysis ends in play mode, the run is replayed right away with its frame windows.", "", 0, 0, 0},
 {"weird-patterns", 'b', "Find weird click patterns", "Checks each window with the previous click early, centred and late. Only when it changes, measures more positions and writes a note such as Rises after or Cycles.", "", 0, 0, 0},
 {"reuse-previous", 'b', "Reuse previous analysis", "When you analyze again in Normal or Max, starts from the edges already found and only checks around them. Turn off to measure everything from zero.", "", 0, 0, 0},

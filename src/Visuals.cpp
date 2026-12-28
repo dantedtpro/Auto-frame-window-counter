@@ -211,7 +211,7 @@ void refreshVisuals(GJBaseGameLayer* layer) {
         if (auto markers = layer->m_objectLayer->getChildByID("markers"_spr)) markers->setVisible(false);
         for (auto id : {"hud"_spr, "death"_spr, "bar"_spr})
             if (auto node = parent->getChildByID(id)) node->setVisible(false);
-        projFrame(layer);
+        if (s.introLeft <= 0) projFrame(layer);
         return;
     }
     if (auto node = parent->getChildByID("death"_spr)) node->setVisible(true);
@@ -356,33 +356,50 @@ void showProjectionCard(GJBaseGameLayer* layer) {
     auto win = CCDirector::get()->getWinSize();
     auto card = CCLayerColor::create({0, 0, 0, 255});
     card->setID("intro"_spr);
-    char const* lines[] = {"Projections (Accurate Gaps)", "", "(RED) shows the possible positions", "of the centre that (WHITE) survives",
-        "(SKY) shows the possible hitboxes", "that (GREEN) survives"};
-    float y = win.height * 0.82f;
-    for (std::string line : lines) {
-        auto row = CCNode::create();
-        float x = 0;
-        for (size_t i = 0; i < line.size();) {
-            // cada palabra entre () que sea un color se pinta
-            size_t open = line.find('(', i), close = open == std::string::npos ? open : line.find(')', open);
-            size_t next = open == std::string::npos ? line.size() : open > i ? open : close + 1;
-            auto part = line.substr(i, next - i);
-            auto label = CCLabelBMFont::create(part.c_str(), "bigFont.fnt");
-            if (part == "(RED)") label->setColor({255, 65, 65});
-            if (part == "(SKY)") label->setColor({60, 160, 255});
-            if (part == "(GREEN)") label->setColor({65, 255, 75});
-            label->setScale(0.65f);
-            label->setAnchorPoint({0.f, 0.5f});
-            label->setPosition({x, 0.f});
-            x += label->getScaledContentWidth();
-            row->addChild(label);
-            i = next;
+    if (state().framegaps) {
+        auto line = [&](std::string text, float y, float scale, ccColor3B color) {
+            auto label = CCLabelBMFont::create(text.c_str(), "bigFont.fnt");
+            label->setColor(color);
+            label->setScale(std::min(scale * win.height / 320.f, (win.width - 28.f) /
+                std::max(1.f, label->getContentSize().width)));
+            label->setPosition({win.width * .5f, win.height * y});
+            card->addChild(label);
+        };
+        line(std::string(layer->m_level->m_levelName) + " with Framegaps", .81f, .86f, {255,255,255});
+        line("Places you can be and still survive", .54f, .68f, {40,255,60});
+        line("Deadly or unreachable", .42f, .68f, {255,40,40});
+        line(state().gapSpans.empty() ? "Reanalyze to show failed paths" :
+             "Places you can reach but die later", .33f, .44f, {255,145,115});
+        line("The path actually played", .21f, .68f, {40,174,255});
+    } else {
+        char const* lines[] = {"Projections (Accurate Gaps)", "", "(RED) shows the possible positions", "of the centre that (WHITE) survives",
+            "(SKY) shows the possible hitboxes", "that (GREEN) survives"};
+        float y = win.height * 0.82f;
+        for (std::string line : lines) {
+            auto row = CCNode::create();
+            float x = 0;
+            for (size_t i = 0; i < line.size();) {
+                // cada palabra entre () que sea un color se pinta
+                size_t open = line.find('(', i), close = open == std::string::npos ? open : line.find(')', open);
+                size_t next = open == std::string::npos ? line.size() : open > i ? open : close + 1;
+                auto part = line.substr(i, next - i);
+                auto label = CCLabelBMFont::create(part.c_str(), "bigFont.fnt");
+                if (part == "(RED)") label->setColor({255, 65, 65});
+                if (part == "(SKY)") label->setColor({60, 160, 255});
+                if (part == "(GREEN)") label->setColor({65, 255, 75});
+                label->setScale(0.65f);
+                label->setAnchorPoint({0.f, 0.5f});
+                label->setPosition({x, 0.f});
+                x += label->getScaledContentWidth();
+                row->addChild(label);
+                i = next;
+            }
+            float fit = std::min(1.f, (win.width - 30) / std::max(x, 1.f));
+            row->setScale(fit);
+            row->setPosition({(win.width - x * fit) / 2, y});
+            card->addChild(row);
+            y -= win.height * 0.12f;
         }
-        float fit = std::min(1.f, (win.width - 30) / std::max(x, 1.f));
-        row->setScale(fit);
-        row->setPosition({(win.width - x * fit) / 2, y});
-        card->addChild(row);
-        y -= win.height * 0.12f;
     }
     parent->addChild(card, 2000);
     if (state().mode == Mode::Play) stopSong();
@@ -430,6 +447,7 @@ void showIntro(GJBaseGameLayer* layer) {
             line(b.hi >= 999 ? fmt::format("({:.1f}ms+)", b.lo * 1000 / 240.0)
                 : fmt::format("({:.1f}-{:.1f}ms)", b.lo * 1000 / 240.0, b.hi * 1000 / 240.0), x, y, 0.4f, 1, tierColor(i), rw);
         }
+    }
     }
     parent->addChild(card, 2000);
     if (state().mode == Mode::Play) stopSong();

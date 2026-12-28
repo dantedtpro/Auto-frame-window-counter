@@ -5,7 +5,7 @@
   },
   "id": "dantedtpro.auto-frame-window",
   "name": "Auto Frame Window Counter",
-  "version": "v1.22.0",
+  "version": "v1.23.0",
   "developer": "dantedtpro",
   "description": "Measures frame windows by replaying your run or a macro. For practice and analysis only.",
   "settings": {
@@ -144,7 +144,7 @@
     },
     "projections-in-replay": {
       "name": "Projections in replay",
-      "description": "The replay (and the video) ends with a title card and a second run on a plain layout showing the safe path: red for the centre, sky blue for the hitbox, green and white for the player.",
+      "description": "Append Accurate Gaps and then Framegaps to replays and videos. Framegaps shows surviving hitboxes in green, failed paths in salmon, other areas in red and the actual path in blue.",
       "type": "bool",
       "default": true
     },

@@ -15,7 +15,7 @@ static int subDivision() {
 }
 
 static bool needReference() {
-    return Mod::get()->getSettingValue<bool>("checkpoints") || Mod::get()->getSettingValue<bool>("rejoin");
+    return !inEditor() || Mod::get()->getSettingValue<bool>("checkpoints") || Mod::get()->getSettingValue<bool>("rejoin");
 }
 
 static std::filesystem::path macroPath(GJGameLevel* level);
@@ -245,7 +245,7 @@ void stopBusy(char const* msg) {
         audio->setEffectsVolume(s.sfxVolume);
         s.muted = false;
     }
-    s.projection = false;
+    s.projection = s.framegaps = false;
     if (auto layer = activeLayer()) projRemove(layer);
     s.search.reset();
     s.queue.clear();
@@ -684,6 +684,7 @@ void togglePlayback() {
     if (busy()) return stopBusy("Stopped");
     if (!canStart(activeLayer())) return;
     s.queue = s.macro.inputs;
+    s.framegaps = false;
     s.projection = s.wantProjection;
     s.wantProjection = false;
     beginBusy(Mode::Play);
@@ -703,6 +704,12 @@ void stepBusy(GJBaseGameLayer* layer) {
             s.projection = true;
             restart();
             return showProjectionCard(PlayLayer::get());
+        }
+        if ((s.dead || s.completed) && s.projection && !s.framegaps && PlayLayer::get()) {
+            projRemove(layer);
+            s.framegaps = true;
+            restart();
+            return showProjectionCard(layer);
         }
         if (s.dead || s.completed) stopBusy(s.dead ? "The run died" : "Replay finished");
         return;
