@@ -179,7 +179,7 @@ static CCNode* buildView(GJBaseGameLayer* layer) {
         }
         root->addChild(lines, pass * 2 + 1);
     }
-    auto green = Strip::create(fade(GREEN, 0.45f));
+    auto green = Strip::create(fade(GREEN, 0.12f));
     green->setID("green");
     root->addChild(green, 4);
     auto trail = CCDrawNode::create(); // bordes verdes, linea blanca y circulos

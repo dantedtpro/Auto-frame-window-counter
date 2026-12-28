@@ -5,7 +5,7 @@
   },
   "id": "dantedtpro.auto-frame-window",
   "name": "Auto Frame Window Counter",
-  "version": "v1.20.0",
+  "version": "v1.22.0",
   "developer": "dantedtpro",
   "description": "Measures frame windows by replaying your run or a macro. For practice and analysis only.",
   "settings": {
@@ -154,13 +154,17 @@
       "type": "bool",
       "default": true
     },
-    "note-count": {
-      "name": "Note samples",
-      "description": "Measures each click with the previous one in several positions, to write notes such as '50% of the time'. 0 turns this off and is much faster.",
-      "type": "int",
-      "default": 0,
-      "min": 0,
-      "max": 12
+    "weird-patterns": {
+      "name": "Find weird click patterns",
+      "description": "Checks each window with the previous click early, centred and late. Only when it changes, measures more positions and writes a note such as Rises after or Cycles.",
+      "type": "bool",
+      "default": true
+    },
+    "reuse-previous": {
+      "name": "Reuse previous analysis",
+      "description": "When you analyze again in Normal or Max, starts from the edges already found and only checks around them. Turn off to measure everything from zero.",
+      "type": "bool",
+      "default": true
     },
     "rejoin": {
       "name": "Skip repeated gameplay",

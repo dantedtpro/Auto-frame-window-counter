@@ -135,7 +135,7 @@ class MenuPopup : public Popup {
             label(done ? fmt::format("{:.2f}", i ? state().linked : state().lstar) : "-", {x, 214.f}, 0.75f,
                 i ? ccColor3B{130, 235, 160} : ccColor3B{255, 220, 110}, 150.f);
         }
-        label(done ? fmt::format("{} clicks  |  hardest {:.3g}f  |  {} frame perfects", valid, hardest, perfects)
+        label(done ? fmt::format("{} clicks  |  hardest {:.3g}f  |  {} 1F windows", valid, hardest, perfects)
                    : "Play the level once, or pick a file in Macros", {CX, 188.f}, 0.35f);
         float step = 324.f / tiers();
         for (int i = 0; i < tiers(); ++i) {
@@ -358,7 +358,7 @@ class MenuPopup : public Popup {
             if (r.window <= limit) ++m.perfect;
         }
         float const x[] = {145.f, 205.f, 270.f, 340.f, 410.f};
-        char const* head[] = {"Mode", "Clicks", "Average", "Hardest", "Perfects"};
+        char const* head[] = {"Mode", "Clicks", "Average", "Hardest", "1F windows"};
         for (int c = 0; c < 5; ++c) label(head[c], {x[c], 232.f}, 0.33f, {255, 210, 90}, 60.f);
         int row = 0;
         for (int i = 0; i < 8; ++i) {

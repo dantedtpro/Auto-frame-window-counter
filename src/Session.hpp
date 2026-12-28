@@ -138,6 +138,10 @@ struct State {
     int trials = 0, expected = 1; // para la barra al medir solo lo cambiado
     bool quick = false;          // recalculo tras editar
     bool full = false;           // analisis completo en curso
+    std::vector<Result> prior;   // analisis anterior, para no medir todo de nuevo
+    float musicVolume = 1, sfxVolume = 1;
+    bool muted = false;
+    bool sampled = false;        // ya se ampliaron las muestras de este click
     bool converged = false;      // la prueba volvio al recorrido original
     double settle = 0;
     StartPosObject* startPos = nullptr;

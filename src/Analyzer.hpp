@@ -24,10 +24,19 @@ struct Search {
 
     Search(int lo, int hi, int cap, Precision mode) : lo(lo), hi(hi), cap(cap), mode(mode) {}
 
+    // bordes de un analisis anterior: se comprueban y, si valen, no se vuelve a medir el interior
+    int seed[2] = {0, 0};
+    bool seeding = false;
+
     int count() const { return static_cast<int>(ok.size()); }
 
     void report(bool survived) {
         if (done) return;
+        if (seeding) {
+            seeding = false;
+            if (!survived) return probe(dir); // el borde ya no vale: medir desde el principio
+            for (int o = dir; o != offset; o += dir) ok.insert(o);
+        }
         if (survived) ok.insert(offset);
         if (offset == 0 && ok.empty() && !started) { desync = done = true; return; }
         if (count() > cap) { capped = done = true; return; }
@@ -69,7 +78,11 @@ private:
     void startSide() {
         dir = side == 0 ? -1 : 1;
         step = 1; good = 0; bisect = false; misses = 0;
-        probe(dir);
+        int edge = std::clamp(dir * seed[side], lo, hi);
+        if (mode != Precision::Fast && edge * dir > 1) {
+            seeding = true;
+            offset = edge;
+        } else probe(dir);
     }
     void nextSide() {
         if (done) return;

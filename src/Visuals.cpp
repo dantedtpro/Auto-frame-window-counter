@@ -52,7 +52,7 @@ static CCLabelBMFont* deathLabel(CCNode* parent) {
     if (!death) {
         death = CCLabelBMFont::create("", "bigFont.fnt");
         death->setID("death"_spr);
-        death->setScale(0.35f);
+        death->setScale(0.28f);
         death->setAnchorPoint({1.f, 0.f});
         death->setPosition({CCDirector::get()->getWinSize().width - 4, 3.f});
         parent->addChild(death, 1000);

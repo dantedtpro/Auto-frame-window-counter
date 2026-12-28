@@ -195,6 +195,14 @@ void restart() {
 
 static void beginBusy(Mode mode) {
     auto& s = state();
+    if (mode == Mode::Analyze) {
+        auto audio = FMODAudioEngine::sharedEngine();
+        s.musicVolume = audio->getBackgroundMusicVolume();
+        s.sfxVolume = audio->getEffectsVolume();
+        audio->setBackgroundMusicVolume(0.f);
+        audio->setEffectsVolume(0.f);
+        s.muted = true;
+    }
     s.mode = mode;
     if (inEditor()) {
         s.startPos = LevelEditorLayer::get()->m_startPosObject;
@@ -230,6 +238,13 @@ void stopBusy(char const* msg) {
     }
     finishVideo();
     fastClear();
+    if (s.muted) {
+        auto audio = FMODAudioEngine::sharedEngine();
+        audio->stopAllEffects();
+        audio->setBackgroundMusicVolume(s.musicVolume);
+        audio->setEffectsVolume(s.sfxVolume);
+        s.muted = false;
+    }
     s.projection = false;
     if (auto layer = activeLayer()) projRemove(layer);
     s.search.reset();
@@ -311,6 +326,13 @@ static void makeSearch(size_t index) {
     int lo = std::max(-cap, static_cast<int>(std::ceil((prev - me.time) * s.div + 0.5)));
     int hi = std::min(cap, static_cast<int>(std::floor((after - me.time) * s.div - 0.5)));
     s.search.emplace(std::min(lo, 0), std::max(hi, 0), cap, mode);
+    for (auto const& r : s.prior)
+        if (!r.stale && r.valid() && r.button == me.button && r.p1 == me.p1 && r.down == me.down &&
+            std::abs(r.time - me.time) < 0.5) {
+            s.search->seed[0] = static_cast<int>(std::lround(r.early * s.div));
+            s.search->seed[1] = static_cast<int>(std::lround(r.late * s.div));
+            break;
+        }
 }
 
 static constexpr int ADAPT[] = {0, -1, 1};
@@ -541,19 +563,17 @@ static void finish(GJBaseGameLayer* layer);
 static bool startRoute() {
     auto& s = state();
     auto const& r = s.results.back();
-    int samples = static_cast<int>(Mod::get()->getSettingValue<int64_t>("note-count"));
-    if (s.quick) return false; // al editar solo interesa la ventana
-    if (r.extra || (samples < 2 && !Mod::get()->getSettingValue<bool>("route") && !Mod::get()->getSettingValue<bool>("chain")))
+    bool notes = Mod::get()->getSettingValue<bool>("weird-patterns");
+    if (r.extra || (!notes && !Mod::get()->getSettingValue<bool>("route") && !Mod::get()->getSettingValue<bool>("chain")))
         return false;
+    if (s.quick) return false; // al editar solo interesa la ventana
     s.follow = find(s.index, true);
     if (s.follow >= s.macro.inputs.size()) return false;
     int early = static_cast<int>(std::lround(r.early * s.div));
     int late = static_cast<int>(std::lround(r.late * s.div));
     if (early + late == 0) return false;
-    samples = std::max(samples, 2);
-    s.cands = {0}; // referencia; el resto reparte la ventana en partes iguales
-    for (int k = 0; k < samples; ++k)
-        s.cands.push_back(static_cast<int>(std::lround(-early + (early + late) * (k / double(samples - 1)))));
+    for (int c : {-early, (late - early) / 2, late}) s.cands.push_back(c); // temprano, medio y tarde
+    s.sampled = !notes;
     s.counts.clear();
     s.phase = 2;
     makeSearch(s.follow);
@@ -613,6 +633,7 @@ void toggleAnalysis() {
     s.adapt = 0;
     s.temporary = s.wantTemporary;
     s.wantTemporary = false;
+    s.prior = Mod::get()->getSettingValue<bool>("reuse-previous") ? s.results : std::vector<Result>{};
     s.results.clear();
     s.targets.clear();
     s.notes.clear();
@@ -750,6 +771,15 @@ void stepBusy(GJBaseGameLayer* layer) {
         more = true;
     } else if (s.phase == 2) {
         s.counts.push_back(s.search->desync ? 0 : std::min(s.search->count(), s.search->cap));
+        if (s.counts.size() == s.cands.size() && !s.sampled) { // cambia segun el anterior: patron raro
+            s.sampled = true;
+            auto [lo, hi] = std::minmax_element(s.counts.begin(), s.counts.end());
+            if (*hi - *lo >= std::max(1, s.div / 4)) {
+                auto const& r = s.results.back();
+                int early = static_cast<int>(std::lround(r.early * s.div)), late = static_cast<int>(std::lround(r.late * s.div));
+                for (int k : {1, 2, 4, 5}) s.cands.push_back(-early + static_cast<int>(std::lround((early + late) * k / 6.0)));
+            }
+        }
         if (s.counts.size() < s.cands.size()) {
             makeSearch(s.follow);
             more = true;
@@ -761,10 +791,13 @@ void stepBusy(GJBaseGameLayer* layer) {
             auto [lo, hi] = std::minmax_element(s.counts.begin(), s.counts.end());
             r.chainLo = static_cast<double>(*lo) / s.div;
             r.chainHi = static_cast<double>(*hi) / s.div;
-            if (Mod::get()->getSettingValue<int64_t>("note-count") >= 2) {
+            if (Mod::get()->getSettingValue<bool>("weird-patterns") && s.counts.size() > 4) {
+                std::vector<std::pair<int, int>> order; // por posicion del click anterior
+                for (size_t k = 1; k < s.counts.size(); ++k) order.push_back({s.cands[k], s.counts[k]});
+                std::sort(order.begin(), order.end());
                 std::vector<double> values;
-                for (size_t k = 1; k < s.counts.size(); ++k) values.push_back(static_cast<double>(s.counts[k]) / s.div);
-                s.notes[s.macro.inputs[s.follow].time] = sampleNote(values);
+                for (auto const& [at, count] : order) values.push_back(static_cast<double>(count) / s.div);
+                s.notes[s.macro.inputs[s.follow].time] = sampleNote(values, r.window);
             }
         }
     } else {
@@ -869,14 +902,6 @@ static void finish(GJBaseGameLayer* layer) {
     s.full = false;
     s.targets.clear();
     std::stable_sort(s.results.begin(), s.results.end(), [](Result const& x, Result const& y) { return x.time < y.time; });
-    { // aclaraciones para el replay (no pisa las que ya salieron de mediciones)
-        std::vector<Fact> facts;
-        for (auto const& r : s.results)
-            facts.push_back({r.window, r.early, r.late, r.shift, r.gain, r.move, r.chainLo, r.chainHi, r.time, r.down, r.extra});
-        auto notes = extraNotes(facts);
-        for (size_t n = 0; n < s.results.size(); ++n)
-            if (s.results[n].note.empty() && shownResult(s.results[n])) s.results[n].note = notes[n];
-    }
     updatePrecision();
     if (s.quick) s.end = s.macro.end;
     s.savedHash = inEditor() ? s.seen : 0;
@@ -914,6 +939,7 @@ void reanalyze() {
     if (first == s.results.size()) return notify("Nothing is outdated");
     if (!canStart(layer)) return;
     s.old = s.results;
+    s.prior.clear();
     s.baseDiv = subDivision();
     s.div = 1;
     s.fixing = false;
@@ -1085,7 +1111,7 @@ Run parseRun(matjson::Value root) {
 std::string overlayText() {
     auto& s = state();
     if (s.mode != Mode::Analyze)
-        return std::chrono::steady_clock::now() - s.feedbackAt < std::chrono::seconds(3) ? s.feedback : std::string();
+        return std::chrono::steady_clock::now() - s.feedbackAt < std::chrono::milliseconds(1800) ? s.feedback : std::string();
     if (!s.quick && s.phase == 6) return "Matching the macro to the level...\nF6 cancels";
     if (!s.quick && s.phase == 5) return "Preparing: one full run first\nF6 cancels";
     if (!s.quick && s.phase >= 3) return s.fixing ? fmt::format("Fixing the macro: {} clicks moved\nF6 cancels", s.moved.size()) : "Fixing the clicks that now die...\nF6 cancels";

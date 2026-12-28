@@ -18,6 +18,20 @@ int main() {
     Search d(-5, 5, 8, Precision::Normal); d.report(false);
     Search g(-5, 5, 20, Precision::Max);
     while (!g.done) g.report(g.offset == 0 || g.offset == 3);
+    int reuse = 0, plain = 0; // con bordes previos (buenos o malos) el resultado no cambia
+    for (auto mode : {Precision::Normal, Precision::Max})
+    for (int a = 0; a <= 12; ++a) for (int b = 0; b <= 12; ++b)
+    for (int pa : {a, a > 2 ? a - 2 : 0, a + 3}) {
+        Search s(-30, 30, 64, mode);
+        s.seed[0] = pa; s.seed[1] = b;
+        int steps = 0;
+        while (!s.done && steps++ < 1000) s.report(s.offset >= -a && s.offset <= b);
+        if (!s.done || s.count() != a + b + 1) ++fails;
+        if (pa == a) reuse += steps;
+        Search u(-30, 30, 64, mode);
+        while (pa == a && !u.done) { u.report(u.offset >= -a && u.offset <= b); ++plain; }
+    }
+    std::printf("pruebas %d contra %d\n", reuse, plain);
     std::printf("casos=%d fallos=%d desync=%d partida=%d\n", cases, fails, d.desync, g.split && g.count() == 2);
     return fails || !d.desync || !g.split;
 }
