@@ -5,7 +5,7 @@
   },
   "id": "dantedtpro.auto-frame-window",
   "name": "Auto Frame Window Counter",
-  "version": "v1.28.1",
+  "version": "v1.29.2",
   "developer": "dantedtpro",
   "description": "Measures frame windows by replaying your run or a macro. For practice and analysis only.",
   "settings": {
@@ -84,7 +84,7 @@
     },
     "weird-patterns": {
       "name": "Analyze timing patterns",
-      "description": "Measure the next window after early, middle and late presses. Test more positions when the results vary. Turn on Show variation notes to see the findings in replay.",
+      "description": "Measure the next window after early, middle and late presses. Recheck unusual windows at the same timing without cached outcomes. Turn on Show variation notes to see the findings in replay.",
       "type": "bool",
       "default": true
     },
@@ -294,7 +294,7 @@
     },
     "show-notes": {
       "name": "Show variation notes",
-      "description": "Short explanations at the top right for clicks that change or have split windows.",
+      "description": "Explain measured timing variations and split windows. A new note replaces the previous one.",
       "type": "bool",
       "default": true
     },

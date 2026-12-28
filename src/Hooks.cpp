@@ -33,13 +33,15 @@ class $modify(GJBaseGameLayer) {
             auto budget = std::chrono::milliseconds(Mod::get()->getSettingValue<int64_t>("speed-ms"));
             auto start = std::chrono::steady_clock::now();
             bool analyzing = afw::state().mode == afw::Mode::Analyze;
+            bool routing=analyzing && afw::state().phase==afw::routePhase;
+            if(routing) budget=std::min(budget,std::chrono::milliseconds(45));
             do {
                 if (analyzing && afw::state().cache.hit) {
                     afw::stepBusy(this);
                     continue;
                 }
                 GJBaseGameLayer::update(analyzing ? 1.f / 60.f : afw::recording() ? 1.f / afw::videoFps() : dt);
-                if (analyzing) afw::fastStep();
+                if (analyzing && !routing) afw::fastStep();
                 // si el editor freno el playtest, fue una muerte
                 if (afw::inEditor() && m_playbackMode != PlaybackMode::Playing) markDeath();
                 afw::stepBusy(this);
@@ -63,8 +65,11 @@ class $modify(GJBaseGameLayer) {
             if (s.accum > 0) s.fullStep = s.accum;
             s.accum = 0;
             ++s.tick;
-            afw::projTick(this);
-            if (afw::busy()) { afw::fastTick(); afw::inject(this); }
+            if (s.mode==afw::Mode::Analyze && s.phase==afw::routePhase) afw::inject(this);
+            else {
+                afw::projTick(this);
+                if (afw::busy()) { afw::fastTick(); afw::inject(this); }
+            }
         }
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
     }

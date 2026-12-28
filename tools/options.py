@@ -15,7 +15,7 @@ SECTIONS=[
  F("perfect","Frame perfect limit (f)",1.0,0.0625,4,0.25,"Windows up to this size count as frame perfects.")]),
 ("Click checks",[
  B("find-extra","Click, buffer and hold tests",True,"Required means omission kills. Route means omission changes the path. Skip means no motion change. Buffer means an early press can wait. Keep means hold the previous press. A short tap dies for Hold and changes the path for Length."),
- B("weird-patterns","Analyze timing patterns",True,"Measure the next window after early, middle and late presses. Test more positions when the results vary. Turn on Show variation notes to see the findings in replay."),
+ B("weird-patterns","Analyze timing patterns",True,"Measure the next window after early, middle and late presses. Recheck unusual windows at the same timing without cached outcomes. Turn on Show variation notes to see the findings in replay."),
  B("route","Easiest route",False,"Tries each click early and late to see if the next window gets bigger. Slow."),
  B("chain","Chained windows",False,"Shows the range of the next window depending on where you hit the current click. Slow."),
  B("flex-flight","Flexible ship windows",True,"In ship, wave and swing, a moved click also counts if moving its release with it (same hold time) or the next click too lets you survive."),
@@ -48,7 +48,7 @@ SECTIONS=[
 ("Timing and notes",[
  B("show-ms","Last click ms and Hz",True,"Shows the last window in milliseconds and the frame rate at which it would be one frame."),
  F("ms-seconds","ms duration (s)",1.5,0.2,10,0.5,"How long the ms and Hz stay on screen."),
- B("show-notes","Show variation notes",True,"Short explanations at the top right for clicks that change or have split windows."),
+ B("show-notes","Show variation notes",True,"Explain measured timing variations and split windows. A new note replaces the previous one."),
  F("note-seconds","Note duration (s)",3,0.5,15,0.5,"How long each note stays on screen."),
  B("show-precision","Level precision",True,"Precision at the bottom left, with the share reached so far."),
  S("precision-shows","Bottom number","Level shows the precision of the whole level. Running shows the precision of the clicks passed so far.","Level",["Level","Running"])]),
@@ -88,7 +88,7 @@ KEYS=[("key-analyze","Analyze / cancel","F6","gameplay","Starts or cancels the a
  ("key-recalc","Recalculate outdated","F9","editor","Measures again the clicks affected by your edits."),
  ("key-video","Record video / cancel","F10","gameplay","Records the replay to MP4. Needs ffmpeg.exe.")]
 m=json.load(open('mod.json'))
-m['version']='v1.28.1'
+m['version']='v1.29.2'
 m['description']="Measures frame windows by replaying your run or a macro. For practice and analysis only."
 st={}
 for n,(sec,opts) in enumerate(SECTIONS):

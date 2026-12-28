@@ -192,6 +192,39 @@ int main(int argc,char**){
  s.div=1;
  makeSearch(1);
  assert(s.search->lo==-1 && s.search->hi==1);
+ // Seven nearby presses show the same anomaly. Every affected input
+ // must retain its own note and the repeats must never be cache hits.
+ s=State{};
+ fastClear();
+ s.mode=Mode::Analyze;
+ s.macro.end=900;
+ for(int i=0;i<8;++i) {
+   s.macro.inputs.push_back({100.+80*i,1,true,true});
+   s.macro.inputs.push_back({108.+80*i,1,true,false});
+ }
+ assert(prepare());
+ launch();
+ int probes=0;
+ while(s.mode==Mode::Analyze) {
+   assert(s.trials<5000);
+   if(s.cache.hit){assert(!s.repeatStart);stepBusy(nullptr);continue;}
+   s.tick=s.trialEnd;
+   if(s.phase==0 || s.phase==2) {
+      int high=2;
+      if(s.phase==2) {
+         if(s.repeatStart) {
+            if(!s.search->offset) ++probes;
+            high+=s.counts.size()==s.repeatStart;
+         } else high+=s.cands.at(s.counts.size())>0;
+      }
+      if(s.search->offset < -1 || s.search->offset>high){s.dead=true;s.deathTick=s.tick-1;}
+   }
+   stepBusy(nullptr);
+ }
+ assert(probes==14 && s.results.size()==8);
+ for(int i=1;i<8;++i) assert(s.results[i].note.starts_with("Same timing"));
+ puts("Seven consecutive notes, fourteen uncached repeat searches passed");
+
 
 }
 '''

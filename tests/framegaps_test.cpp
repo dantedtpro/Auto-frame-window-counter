@@ -61,4 +61,15 @@ int main() {
         area+=(b.end-b.x)*(b.l.high-b.l.low+b.r.high-b.r.low)/2;
     });
     assert(area==4);
+
+    DualMap dual;
+    dual.sweep({},{{1,5,3,5},100,0},true);
+    dual.sweep({},{{1,5,3,5},100,1},false);
+    dual.sweep({},{{1,25,3,5},100,1},true);
+    auto both=dual.finish();
+    assert(both.size()==9);
+    int kinds[4]{};
+    for(auto r:both) {++kinds[r.safe]; dual.restore(r);}
+    assert(kinds[1]==3 && kinds[2]==3 && kinds[3]==3);
+    assert(dual.finish().size()==9);
 }

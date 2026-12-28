@@ -36,34 +36,33 @@ inline std::string sampleNote(std::vector<double> const& samples, double across 
     if (samples.size()<5 || across<=0) return {};
     auto [low,high]=std::minmax_element(samples.begin(),samples.end());
     if (*low<=0 || *high-*low<.2 || *high-*low>1.25) return {};
-    int a=0,b=0,changes=0;
+    int a=0,b=0,changes=0,turns=0,dir=0;
     double prev=samples.front();
     for (double x:samples) {
         if (!std::isfinite(x)) return {};
-        if(x==*low) ++a;
-        else if(x==*high) ++b;
-        else return {};
-        if(x!=prev) ++changes;
+        a+=x==*low;
+        b+=x==*high;
+        int step=(x>prev)-(x<prev);
+        if(step) {
+            ++changes;
+            if(dir && step!=dir) ++turns;
+            dir=step;
+        }
         prev=x;
     }
     if(a<2 || b<2 || changes<3) return {};
-    return "Either ("+num(*low)+") or ("+num(*high)+")\ndepending on the previous click";
+    auto range="("+num(*low)+") to ("+num(*high)+")";
+    if(a+b==int(samples.size()))
+        return "Either ("+num(*low)+") or ("+num(*high)+")\ndepending on the previous click";
+    if(turns>=3) return "Fluctuates from "+range+"\nas the previous click shifts";
+    return {};
 }
 
-template<class Results>
-void limitNotes(Results& results) {
-    std::set<std::string> shown;
-    std::vector<double> times;
-    // Prefer disconnected windows. Reserve 12 seconds around each message.
-    for(bool split:{true,false}) for(auto& r:results) {
-        if(r.note.empty() || (r.tag=="*")!=split) continue;
-        if(r.stale || !r.down || times.size()>=4 || shown.contains(r.note) ||
-           std::any_of(times.begin(),times.end(),[&](double t){return std::abs(r.time-t)<12*240;})) {
-            r.note.clear();
-            continue;
-        }
-        shown.insert(r.note);
-        times.push_back(r.time);
-    }
+// Only compare fresh searches with the same preceding press and resolution.
+inline std::string repeatNote(int first,int second,int third,int div,int cap) {
+    int lo=std::min({first,second,third}),hi=std::max({first,second,third});
+    if(div<1 || lo<=0 || hi>=cap || hi-lo<.2*div || hi-lo>1.25*div) return {};
+    return "Same timing, different windows\n("+num(double(lo)/div)+") to ("+num(double(hi)/div)+") in 3 trials";
 }
+
 } // namespace afw

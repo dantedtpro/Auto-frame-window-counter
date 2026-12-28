@@ -11,7 +11,7 @@ namespace afw {
 void projClear() {
     auto& s = state();
     s.gapReferenceSafe = false;
-    s.gapMap.columns.clear();
+    s.gapMap.clear();
     s.gapSpans.clear();
     s.gapTrial.clear();
     s.gapTrail.clear();
@@ -268,7 +268,7 @@ public:
     }
 };
 
-Tiles* played = nullptr;
+Tiles* trails[2]{};
 void buildGaps(CCNode* root) {
     auto& s = state();
     auto red = Tiles::make(root, 0, {0.93f, .09f, .09f, .70f});
@@ -282,14 +282,15 @@ void buildGaps(CCNode* root) {
         // Discard this approximation once the mesh has been built.
     }
     struct Batch { Tiles *safe, *edge, *failed; };
-    std::unordered_map<int, Batch> chunks;
+    std::unordered_map<int, Batch> chunks[2];
     gaps::contours(s.gapSpans, [&](gaps::Span const& a, gaps::Range l, gaps::Range r) {
-        auto& batch = chunks[a.x / 512];
+        bool second=(a.safe & 2)!=0;
+        auto& batch = chunks[second][a.x / 512];
         float x = static_cast<float>(a.x);
-        if (a.safe) {
+        if (a.safe & 1) {
             if (!batch.safe) {
                 batch.safe = Tiles::make(root, 2, {.38f, .92f, .55f, .82f});
-                batch.edge = Tiles::make(root, 3, {.67f, 1.f, .72f, .95f});
+                batch.edge = Tiles::make(root, 3, second ? ccColor4F{.55f,1.f,.96f,.95f} : ccColor4F{.67f,1.f,.72f,.95f});
             }
             batch.safe->band(x,x+1,l,r);
             float w = std::min({.95f, (l.high-l.low)*.22f, (r.high-r.low)*.22f});
@@ -316,9 +317,10 @@ void drawGaps(GJBaseGameLayer* layer, CCNode* view) {
         current[playerCount++] = boxOf(layer->m_player2);
     for (auto sample:s.gapTrail) {
         auto& prev=s.lastPlayed[sample.player];
-        if (!played || played->samples>=160) {
-            played=Tiles::make(view,4,{.13f,.65f,.95f,1.f});
-            for(auto last:s.lastPlayed) played->trailMap.add(last.box,true);
+        auto& played=trails[sample.player];
+        if (!played || played->samples>=160 || sample.tick!=prev.tick+1) {
+            played=Tiles::make(view,4,sample.player ? ccColor4F{.18f,.81f,1.f,1.f} : ccColor4F{.13f,.65f,.95f,1.f});
+            if(sample.tick==prev.tick+1) played->trailMap.add(prev.box,true);
         }
         ++played->samples;
         played->dirty=true;
@@ -369,7 +371,7 @@ static CCNode* buildView(GJBaseGameLayer* layer) {
 
     auto root = CCNode::create();
     root->setID("projection"_spr);
-    played=nullptr;
+    trails[0]=trails[1]=nullptr;
     s_heard=-1;
     buildGaps(root);
     layer->m_objectLayer->addChild(root, 10000);
@@ -377,7 +379,7 @@ static CCNode* buildView(GJBaseGameLayer* layer) {
 }
 
 void projRemove(GJBaseGameLayer* layer) {
-    played = nullptr;
+    trails[0]=trails[1]=nullptr;
     state().gapTrail.clear();
     state().lastPlayed[0] = state().lastPlayed[1] = {};
 

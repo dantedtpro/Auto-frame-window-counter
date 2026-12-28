@@ -14,7 +14,7 @@ static uint64_t runId(Run const& run) {
                           static_cast<int64_t>(in.p1 * 2 + in.down)})
             h = (h ^ static_cast<uint64_t>(v)) * 1099511628211ull;
     auto mod = Mod::get();
-    auto text = fmt::format("v128|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", measureLimit(), mod->getSettingValue<std::string>("precision"),
+    auto text = fmt::format("v1292|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", measureLimit(), mod->getSettingValue<std::string>("precision"),
         mod->getSettingValue<std::string>("subframe"), mod->getSettingValue<double>("cbf-up-to"),
         mod->getSettingValue<int64_t>("survive-frames"), mod->getSettingValue<int64_t>("margin-frames"),
         mod->getSettingValue<std::string>("release-mode"), mod->getSettingValue<bool>("until-next"),
@@ -101,7 +101,7 @@ bool resumeAnalysis(GJGameLevel* level) {
     for(;begin<at;begin+=sizeof(gaps::Span)) {
         gaps::Span r{};
         std::memcpy(&r,data.data()+begin,sizeof(r));
-        s.gapMap.add({float(r.x),r.low,1.f,r.high-r.low},r.safe!=0);
+        s.gapMap.restore(r);
     }
     s.samples.resize(header[3]);
     if(header[3]) std::memcpy(s.samples.data(),data.data()+at,header[3]*sizeof(gaps::Range));

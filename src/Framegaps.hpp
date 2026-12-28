@@ -168,4 +168,25 @@ struct Map {
         return out;
     }
 };
+
+// The low bit denotes survival. Bit 1 separates P2, preserving the legacy
+// layout of spans and preventing contours from stitching across players.
+struct DualMap {
+    Map players[2];
+    void clear() {for(auto& map:players) map.columns.clear();}
+    void sweep(Sample prev,Sample now,bool survived) {
+        players[now.player].sweep(prev,now,survived);
+    }
+    std::vector<Span> finish() {
+        auto out=players[0].finish();
+        auto second=players[1].finish();
+        out.reserve(out.size()+second.size());
+        for(auto r:second) {r.safe|=2;out.push_back(r);}
+        return out;
+    }
+    void restore(Span r) {
+        if(r.safe<0 || r.safe>3) return;
+        players[r.safe>>1].add({float(r.x),r.low,1.f,r.high-r.low},(r.safe&1)!=0);
+    }
+};
 }

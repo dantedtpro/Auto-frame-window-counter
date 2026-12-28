@@ -1,4 +1,4 @@
-# Auto Frame Window Counter v1.28.1
+# Auto Frame Window Counter v1.29.2
 
 Practice and analysis only. Do not use it for records.
 
@@ -13,13 +13,27 @@ Quick check (Home): analyzes and replays without saving anything or leaving wind
 Macro formats: .gdr2, .gdr, .gdr.json, .mhr.json, TASBot and Echo .json, .zbf, .kd, ReplayBot v2 (frames), xBot (frames).
 Video needs ffmpeg.exe in the mod config folder or in PATH.
 
-## Analysis in 1.28
+## Pathfinder
+
+Open a single-player classic level in normal mode and choose **Home > Pathfinder**. A macro is optional. The search runs in test mode from the start, can use the last recording and measured windows, and also tries an empty input sequence. F6 cancels. The progress bar reserves its final 10% for verification. ETA extrapolates from progress. Ten minutes is a performance target. Search continues until a verified finish, cancellation or exhaustion of candidates. Portals and shared-input duals use the game simulation. Independent two-player controls and platformer levels are unsupported.
+
+The search tries different tap times, holds and releases near failed collisions. It favors fewer inputs and tests nearby timings three ticks to either side of a candidate. These are local samples. They cannot establish a global minimum difficulty. Input changes are at least 12 ticks apart and consecutive presses at least 32 ticks apart. The planner rejects prolonged repetitive timing and sustained near-flat ship flight. Levels requiring those maneuvers may have no accepted solution.
+
+Two successful full runs from the beginning must agree on the finish tick. On success, open **Macros** and select the new **Pathfinder** AFW file in the imported folder. The selected macro is preserved. Cancellation and unsuccessful verification leave no partial route in the list.
+
+## Analysis
 
 Use **Home > Analyze**, then **Replay** or **Frame Gaps**. In the editor, **Update windows** and **Undo repair** take their place.
 
 The analyzer reuses matching input edits within one analysis, sorts only the affected input range, and checks a local checkpoint before reusing a section of a timing pattern. If the physics trace diverges before the edited input, the analyzer retries that branch from an earlier start. Physics still runs on the game thread.
 
 For a synthetic comparison with and without reuse, run `python3 tests/session_test.py` from the repository root with g++ supporting C++23. The test supplies artificial outcomes for 450 clicks and compares the results to expected windows. Its tick counts do not predict wall time in Geometry Dash.
+
+## Replay notes and duals
+
+Each qualifying press can display a note, even if another press has the same pattern. A later note replaces the current one. The analyzer samples previous-click offsets and repeats the centered search twice without outcome reuse when the measured variation is small and uncapped. Three measurements describe observed differences only. They cannot establish randomness.
+
+Run Analyze again to store both players separately in Frame Gaps. Green bands show surviving regions, mint edges and a lighter blue trail distinguish the second player. Both hitboxes have a red outline.
 
 ## Reading Clicks
 

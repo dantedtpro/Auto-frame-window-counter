@@ -154,7 +154,7 @@ struct State {
     std::vector<std::pair<int, float>> trial;
     std::vector<cocos2d::CCPoint> refPos;
     std::array<float, 512> mine{};                  // tus ultimas alturas
-    gaps::Map gapMap;
+    gaps::DualMap gapMap;
     std::vector<gaps::Span> gapSpans;
     std::vector<gaps::Sample> gapTrial, gapTrail;
     bool framegaps = false, gapReferenceSafe = false;
@@ -190,6 +190,7 @@ struct State {
     bool autoReplay = false;
     int phase = 0; // 3 probando arreglo, 4 buscando donde muere            // 0 ventana, 1 click de mas, 2 ruta
     std::vector<int> cands, counts;
+    size_t repeatStart=0;
     size_t follow = 0;        // click siguiente (ruta)
     int from = 0;             // frame donde empezo el intento
     bool partial = false;     // intento desde checkpoint: no sirve como run
@@ -225,6 +226,13 @@ void watchLevel();
 void toggleEditorWindows();
 void quickAnalysis();
 void optimizeMacro();
+constexpr int routePhase=11;
+void pathfinder();
+void clearRoute();
+void startRouteSearch(PlayLayer* pl);
+void stepRoute();
+float routeProgress();
+std::string routeStatus();
 void clearReplayHUD(GJBaseGameLayer* layer);
 bool shownResult(Result const& r);
 void playSong();

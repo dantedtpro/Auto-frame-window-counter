@@ -162,7 +162,14 @@ static void send(GJBaseGameLayer* layer, Input const& in) {
 void inject(GJBaseGameLayer* layer) {
     auto& s = state();
     while (s.next < s.queue.size() && static_cast<int>(s.queue[s.next].time) <= s.tick) {
-        auto const& in = s.queue[s.next++];
+        auto& in = s.queue[s.next++];
+        if(s.mode==Mode::Analyze && s.phase==routePhase && layer->m_player1) {
+            auto p=layer->m_player1;
+            in.mode=modeOf(p);
+            in.hold=p->m_isShip || p->m_isDart || p->m_isRobot || p->m_isSwing;
+            in.fly=p->m_isShip || p->m_isDart || p->m_isSwing;
+            in.x=p->getPositionX(); in.y=p->getPositionY();
+        }
         if (in.time - s.tick > 1e-6) s.pending[in.p1 ? 0 : 1].push_back(in);
         else send(layer, in);
     }
@@ -287,6 +294,10 @@ void stopBusy(char const* msg) {
     }
     s.introLeft = 0;
     bool const wasPlay = s.mode == Mode::Play;
+    if(s.phase==routePhase) {
+        clearRoute();
+        s.phase=0;
+    }
     if (s.phase == 9) {
         s.optimization = {};
         s.optimized = {};
@@ -513,12 +524,13 @@ static void launch() {
     double base = s.index < s.macro.inputs.size() ? s.macro.inputs[s.index].time : 0;
     if (timing) {
         if(s.phase==2) base = s.macro.inputs[s.follow].time;
-        bool allow = !s.adapt && s.search->offset != 0 &&
+        bool repeating=s.phase==2 && s.repeatStart!=0;
+        bool allow = !repeating && !s.adapt && s.search->offset != 0 &&
                      (s.phase == 0 || s.centeredRoute);
         s.settle = s.cache.finish(s.macro.inputs,s.queue,base,s.trialEnd,allow);
         // Unedited note anchors already ran as part of the reference.
         // Keep ordinary offset-zero trials to collect and verify checkpoints.
-        if (((s.phase==2 && s.centeredRoute) || (s.phase==0 && s.div>1)) && !s.search->offset &&
+        if (!repeating && ((s.phase==2 && s.centeredRoute) || (s.phase==0 && s.div>1)) && !s.search->offset &&
             s.cache.key.edits[0].first==0 && s.trialEnd<=s.referenceThrough) {
             s.tick=s.trialEnd;
             s.dead=s.completed=s.converged=false;
@@ -668,6 +680,7 @@ static bool startRoute() {
     plan::candidates(s.cands, early, late, false);
     s.sampled = !notes;
     s.counts.clear();
+    s.repeatStart=0;
     s.phase = 2;
     makeSearch(s.follow);
     return true;
@@ -814,6 +827,25 @@ static void optimizeNext() {
     stopBusy(text.c_str());
 }
 
+void pathfinder() {
+    auto pl=PlayLayer::get();
+    auto& s=state();
+    if(busy()) return;
+    if(!pl || pl->m_isPracticeMode || pl->m_isPlatformer || pl->m_level->m_twoPlayerMode)
+        return notify("Pathfinder requires a single-player classic level in normal mode");
+    s.full=s.quick=s.restore=false;
+    s.phase=routePhase;
+    s.autoReplay=false;
+    s.search.reset();
+    beginBusy(Mode::Analyze);
+    fastClear();
+    if(Mod::get()->getSettingValue<bool>("hide-level")) {
+        pl->m_objectLayer->setVisible(false);
+        s.hidden=true;
+    }
+    startRouteSearch(pl);
+}
+
 void optimizeMacro() {
     auto& s = state();
     auto pl = PlayLayer::get();
@@ -905,6 +937,7 @@ void stepBusy(GJBaseGameLayer* layer) {
         if (s.dead || finished) stopBusy(s.dead ? "The run died" : "Replay finished");
         return;
     }
+    if(s.mode==Mode::Analyze && s.phase==routePhase) return stepRoute();
     if (s.mode == Mode::Analyze && s.phase == 9) return verifyRoute();
     if (s.mode != Mode::Analyze || !s.search) return;
     if (s.retryRoute) return launch();
@@ -1026,6 +1059,24 @@ void stepBusy(GJBaseGameLayer* layer) {
                 plan::candidates(s.cands, early, late, true);
             }
         }
+        // Repeat the unshifted branch only for a plausible, uncapped variation.
+        // Extra measurements must never influence which input the optimizer picks.
+        std::string repeated;
+        if (s.counts.size()==s.cands.size() && Mod::get()->getSettingValue<bool>("weird-patterns")) {
+            if(s.repeatStart) {
+                auto n=s.repeatStart;
+                repeated=repeatNote(s.counts[0],s.counts[n],s.counts[n+1],s.div,s.search->cap);
+                s.counts.resize(n);
+                s.cands.resize(n);
+                s.repeatStart=0;
+            } else {
+                auto [lo,hi]=std::minmax_element(s.counts.begin(),s.counts.end());
+                if(*lo>0 && *hi<s.search->cap && *hi-*lo>=.2*s.div && *hi-*lo<=1.25*s.div) {
+                    s.repeatStart=s.cands.size();
+                    s.cands.insert(s.cands.end(),2,0);
+                }
+            }
+        }
         if (s.counts.size() < s.cands.size()) {
             makeSearch(s.follow);
             more = true;
@@ -1044,7 +1095,7 @@ void stepBusy(GJBaseGameLayer* layer) {
                 std::vector<double> values;
                 for (auto const& [at, count] : order) values.push_back(static_cast<double>(count) / s.div);
                 if (!r.stale && r.tag.empty() && *lo>0 && *hi<s.search->cap)
-                    s.notes[s.follow] = sampleNote(values, r.window);
+                    s.notes[s.follow] = repeated.empty()?sampleNote(values,r.window):repeated;
             }
         }
     } else {
@@ -1158,7 +1209,6 @@ static void finish(GJBaseGameLayer* layer) {
     s.full = false;
     s.targets.clear();
     std::stable_sort(s.results.begin(), s.results.end(), [](Result const& x, Result const& y) { return x.time < y.time; });
-    limitNotes(s.results);
     updatePrecision();
     if (s.quick) { s.end=s.macro.end; s.markersDirty=true; }
     s.savedHash = inEditor() ? s.seen : 0;
@@ -1392,6 +1442,7 @@ std::string overlayText() {
     auto& s = state();
     if (s.mode != Mode::Analyze)
         return std::chrono::steady_clock::now() - s.feedbackAt < std::chrono::milliseconds(1800) ? s.feedback : std::string();
+    if(s.phase==routePhase) return routeStatus();
     if (s.phase == 9) return s.optimization.attempts == 0 ? std::string("Checking original route\nF6 cancels") :
         fmt::format("Optimizing - trial {} of up to {}\n{} edits verified - F6 cancels",
             s.optimization.attempts, opt::Search::limit, s.optimization.accepted.size());
@@ -1418,6 +1469,7 @@ std::string overlayText() {
 
 float progress() {
     auto& s = state();
+    if(s.mode==Mode::Analyze && s.phase==routePhase) return routeProgress();
     if (s.mode == Mode::Analyze && s.phase == 9)
         return std::clamp(static_cast<float>(s.tick) / std::max(1,s.analyzed.end), 0.f, 1.f);
     if (s.mode == Mode::Analyze && s.quick) {

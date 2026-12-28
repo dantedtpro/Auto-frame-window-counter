@@ -144,15 +144,26 @@ static void drawBar(CCNode* parent) {
 // Aclaraciones arriba a la derecha; cada (numero) con el color de su rango
 static void drawNote(CCNode* hud, float scale) {
     auto& s = state();
-    Result const* found = nullptr;
-    if (s.mode == Mode::Play && setting<bool>("show-notes"))
-        for (auto const& r : s.results)
-            if (!r.stale && !r.note.empty() && passed(r) && s.tick - r.time <= setting<double>("note-seconds") * 240 &&
-                (!found || r.time > found->time)) found = &r;
-    auto text = found ? found->note : std::string();
+    std::string text;
+    if (s.mode==Mode::Play && setting<bool>("show-notes")) {
+        double duration=setting<double>("note-seconds")*240;
+        auto end=std::upper_bound(s.results.begin(),s.results.end(),s.tick,
+            [](int tick, Result const& r){return tick<r.time;});
+        double latest=-1;
+        while(end!=s.results.begin()) {
+            auto const& r=*--end;
+            if(s.tick-r.time>duration || (latest>=0 && r.time<latest)) break;
+            if(r.stale || r.note.empty() || !r.down || !r.valid()) continue;
+            latest=r.time;
+            if(!text.empty()) text+="\n";
+            if(!r.p1) text+="P2  ";
+            text+=r.note;
+        }
+    }
     auto node = hud->getChildByID("note");
     if (node && static_cast<CCString*>(node->getUserObject()) && text == static_cast<CCString*>(node->getUserObject())->getCString()) return;
     if (node) node->removeFromParent();
+    if(text.empty()) return;
     node = CCNode::create();
     node->setID("note");
     node->setUserObject(CCString::create(text));
@@ -277,8 +288,9 @@ void refreshVisuals(GJBaseGameLayer* layer) {
     float y = win.height - 3;
     int count[12] = {};
     Result const* last = nullptr;
-    for (auto const& r : s.results) {
-        if (!listed(r) || !passed(r)) continue;
+    if(has) for (auto const& r : s.results) {
+        if (!passed(r)) break;
+        if (!listed(r)) continue;
         ++count[tierOf(r.window)];
         if (!last || r.time > last->time) last = &r;
     }
@@ -341,7 +353,7 @@ void refreshVisuals(GJBaseGameLayer* layer) {
     if (!panel) {
         panel = CCLayerColor::create({0, 0, 0, 200}, 260.f, 52.f);
         panel->setID("panel");
-        auto bar = CCLayerColor::create({110, 230, 130, 255}, 240.f, 5.f);
+        auto bar = CCLayerColor::create({126, 202, 193, 255}, 240.f, 5.f);
         bar->setID("fill");
         bar->setPosition({10.f, 6.f});
         panel->addChild(bar);
@@ -358,6 +370,7 @@ void refreshVisuals(GJBaseGameLayer* layer) {
         analyzing ? CCPoint{win.width / 2, 36.f} : CCPoint{win.width - 4, 3.f},
         analyzing ? CCPoint{0.5f, 0.5f} : CCPoint{1.f, 0.f}, {255, 248, 232}, 0.55f);
     info->setScale(analyzing ? 0.36f : scale * 0.55f);
+    if(analyzing && s.phase==routePhase) info->limitLabelWidth(246.f,.34f,.16f);
     info->setOpacity(255);
     info->setAlignment(kCCTextAlignmentCenter);
 }
