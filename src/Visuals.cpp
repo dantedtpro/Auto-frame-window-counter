@@ -26,8 +26,9 @@ static bool listed(Result const& r) {
 
 static bool watching() {
     if (inEditor()) return LevelEditorLayer::get()->m_playbackMode == PlaybackMode::Playing;
-    return state().mode == Mode::Play || recording() ||
-        (setting<bool>("hud-in-gameplay") && !state().temporary);
+    return state().mode == Mode::Play ||
+        (state().mode == Mode::Record && !state().quietAfterReplay &&
+         setting<bool>("hud-in-gameplay") && !state().temporary);
 }
 
 // precision acumulada hasta el ultimo click pasado, en % de la del nivel (se recalcula solo si cambia)
@@ -60,9 +61,24 @@ static CCLabelBMFont* deathLabel(CCNode* parent) {
     return death;
 }
 
+void clearRings(GJBaseGameLayer* layer) {
+    if (layer && layer->m_objectLayer)
+        if (auto old = layer->m_objectLayer->getChildByID("markers"_spr)) old->removeFromParent();
+    state().markersBuilt = false;
+    state().markersDirty = true;
+}
+
+void clearReplayHUD(GJBaseGameLayer* layer) {
+    clearRings(layer);
+    if (auto parent = hudParent(layer))
+        for (auto id : {"hud"_spr, "intro"_spr, "proj-hud"_spr})
+            if (auto node = parent->getChildByID(id)) node->removeFromParent();
+}
+
 static void drawMarkers(GJBaseGameLayer* layer) {
     auto objects = layer->m_objectLayer;
     if (auto old = objects->getChildByID("markers"_spr)) old->removeFromParent();
+    state().markersBuilt = false;
     if (!setting<bool>("markers")) return;
     auto root = CCNode::create();
     root->setID("markers"_spr);
@@ -175,19 +191,17 @@ static void drawNote(CCNode* hud, float scale) {
 
 // HUD estilo video: contadores arriba-izq, ms/Hz debajo, precision abajo-izq, % arriba
 void refreshVisuals(GJBaseGameLayer* layer) {
+    auto& s = state();
+    bool rings = plan::showRings(inEditor(), s.showInEditor, s.mode == Mode::Play,
+                                 s.mode == Mode::Analyze, s.projection);
+    if (!rings && s.markersBuilt) clearRings(layer);
     auto parent = hudParent(layer);
     if (!parent) return;
-    auto& s = state();
     if (s.introLeft <= 0)
         if (auto card = parent->getChildByID("intro"_spr)) card->removeFromParent();
     // jugando normal: nada de HUD ni aros, solo el texto al morir
-    if (s.mode == Mode::Record && s.introLeft <= 0 && !inEditor() && !setting<bool>("hud-in-gameplay")) {
+    if (s.mode == Mode::Record && s.introLeft <= 0 && !inEditor() && !watching()) {
         if (!s.idle) {
-            if (s.markersBuilt) {
-                if (auto old = layer->m_objectLayer->getChildByID("markers"_spr)) old->removeFromParent();
-                s.markersBuilt = false;
-                s.markersDirty = true;
-            }
             if (auto hud = parent->getChildByID("hud"_spr)) hud->setVisible(false);
             drawBar(parent);
             s.idle = true;
@@ -200,9 +214,9 @@ void refreshVisuals(GJBaseGameLayer* layer) {
         return;
     }
     s.idle = false;
-    if (s.markersDirty && s.mode != Mode::Analyze && (inEditor() ? s.showInEditor : watching())) { s.markersDirty = false; drawMarkers(layer); }
+    if (s.markersDirty && rings) { s.markersDirty = false; drawMarkers(layer); }
     if (auto markers = layer->m_objectLayer->getChildByID("markers"_spr)) {
-        markers->setVisible(inEditor() ? s.showInEditor : watching());
+        markers->setVisible(rings);
         bool after = setting<bool>("rings-after-pass") && (s.mode == Mode::Play || PlayLayer::get());
         for (auto node : CCArrayExt<CCNode*>(markers->getChildren()))
             node->setVisible(!after || node->getTag() <= s.tick);
@@ -241,7 +255,7 @@ void refreshVisuals(GJBaseGameLayer* layer) {
         for (auto id : {"ms", "hz", "share", "lstar", "percent", "info"}) add(id);
         parent->addChild(hud, 1000);
     }
-    hud->setVisible(setting<bool>("overlay"));
+    hud->setVisible(s.mode == Mode::Analyze || setting<bool>("overlay"));
     if (!hud->isVisible()) return;
 
     auto win = CCDirector::get()->getWinSize();

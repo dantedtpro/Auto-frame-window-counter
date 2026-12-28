@@ -51,6 +51,7 @@ std::string sourceOf(fs::path const& p) {
 
 std::string typeOf(fs::path const& p) {
     auto name = lower(utf(p.filename()));
+    if (name.ends_with(".afw.json")) return "AFW";
     if (name.ends_with(".gdr.json")) return "GDR";
     if (name.ends_with(".mhr.json")) return "MHR";
     auto ext = utf(p.extension());
@@ -123,6 +124,31 @@ void scanMacros(geode::Function<void(std::vector<FoundMacro>)> done) {
 bool useMacro(fs::path const& path) {
     auto layer = activeLayer();
     if (!layer || busy()) return false;
+    // Native optimized copies retain their fractional ticks and end point.
+    // They already include the import offset.
+    if (lower(utf(path.filename())).ends_with(".afw.json")) {
+        auto res = utils::file::readJson(utf(path));
+        if (!res) { say("Could not read AFW macro", NotificationIcon::Error); return false; }
+        auto run = parseRun(res.unwrap());
+        if (run.inputs.empty() || run.inputs.size() > 20000 || run.end <= 0 ||
+            std::any_of(run.inputs.begin(),run.inputs.end(),[](Input const& i) {
+                return i.button < 1 || i.button > 3 || !std::isfinite(i.time) || i.time < 0 || i.time > 1e8;
+            }) || !std::is_sorted(run.inputs.begin(),run.inputs.end(),[](Input const& a,Input const& b){return a.time < b.time;})) {
+            say("Invalid AFW macro", NotificationIcon::Error);
+            return false;
+        }
+        run.imported = true;
+        auto& s = state();
+        s.cur = {};
+        s.last = run;
+        s.results.clear();
+        s.analyzed = {};
+        s.lstar = s.linked = 0;
+        s.markersDirty = true;
+        projClear();
+        save(layer->m_level,run);
+        return true;
+    }
     auto data = utils::file::readBinary(utf(path));
     if (!data) { say("Could not read the file", NotificationIcon::Error); return false; }
     auto parsed = macro::parse(data.unwrap(), lower(utf(path.filename())));
@@ -146,7 +172,9 @@ bool useMacro(fs::path const& path) {
     s.cur = {};
     s.last = run;
     s.results.clear();
-    s.lstar = 0;
+    s.analyzed = {};
+    projClear();
+    s.lstar = s.linked = 0;
     s.markersDirty = true;
     save(layer->m_level, run);
     return true;

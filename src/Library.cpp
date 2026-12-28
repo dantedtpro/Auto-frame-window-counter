@@ -13,10 +13,11 @@ static uint64_t runId(Run const& run) {
                           static_cast<int64_t>(in.p1 * 2 + in.down)})
             h = (h ^ static_cast<uint64_t>(v)) * 1099511628211ull;
     auto mod = Mod::get();
-    auto text = fmt::format("{}|{}|{}|{}|{}|{}|{}|{}", measureLimit(), mod->getSettingValue<std::string>("precision"),
+    auto text = fmt::format("v126|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", measureLimit(), mod->getSettingValue<std::string>("precision"),
         mod->getSettingValue<std::string>("subframe"), mod->getSettingValue<double>("cbf-up-to"),
         mod->getSettingValue<int64_t>("survive-frames"), mod->getSettingValue<int64_t>("margin-frames"),
-        mod->getSettingValue<std::string>("release-mode"), mod->getSettingValue<bool>("until-next"));
+        mod->getSettingValue<std::string>("release-mode"), mod->getSettingValue<bool>("until-next"),
+        mod->getSettingValue<bool>("find-extra"), mod->getSettingValue<bool>("weird-patterns"));
     for (unsigned char c : text) h = (h ^ c) * 1099511628211ull;
     return h;
 }

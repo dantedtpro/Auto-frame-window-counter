@@ -5,17 +5,18 @@
 #include <Geode/ui/TextInput.hpp>
 #include <Geode/utils/cocos.hpp>
 #include <algorithm>
+#include <string_view>
 
 using namespace geode::prelude;
 
 namespace afw {
 namespace {
 
-struct Opt { char const* key; char type; char const* label; char const* help; char const* choices; double step, lo, hi; };
+struct Opt { char const* key; char type; char const* label; char const* help; char const* choices; double step, lo, hi; char const* section; };
 Opt const OPTIONS[] = {
 #include "Options.inc"
 };
-constexpr size_t OPT_ROWS = 8, MACRO_ROWS = 5;
+constexpr size_t MACRO_ROWS = 5;
 constexpr float CX = 280.f; // center of the content panel
 
 int s_tab = 0; // remembered between openings
@@ -26,6 +27,7 @@ class MenuPopup : public Popup {
     CCMenu* m_menu = nullptr;
     CCMenu* m_tabs = nullptr;
     std::vector<FoundMacro> m_macros;
+    bool m_categories = true;
     bool m_scanned = false, m_scanning = false, m_byDifficulty = false;
     std::string m_query, m_inUse;
     CCNode* m_rows = nullptr;
@@ -77,7 +79,7 @@ class MenuPopup : public Popup {
         m_tabs->removeAllChildren();
         char const* names[] = {"Home", "Macros", "Analysis", "Clicks", "Heatmap", "Train", "Bands", "Modes", "Options"};
         for (int i = 0; i < 9; ++i)
-            button(m_tabs, names[i], {58.f, 232.f - i * 27.f}, 92.f, [this, i] { s_tab = i; later(); },
+            button(m_tabs, names[i], {58.f, 232.f - i * 27.f}, 92.f, [this, i] { s_tab = i; m_categories = true; later(); },
                 i == s_tab ? "GJ_button_02.png" : "GJ_button_04.png");
     }
 
@@ -152,12 +154,14 @@ class MenuPopup : public Popup {
         button(m_menu, resume ? "Continue analysis" : "Analyze", {170.f, 100.f}, 100.f, [this] { run(toggleAnalysis); });
         button(m_menu, "Replay", {280.f, 100.f}, 100.f, [this] { run(togglePlayback); });
         button(m_menu, "Record video", {390.f, 100.f}, 100.f, [this] { run(recordVideo); });
-        button(m_menu, "Report", {170.f, 62.f}, 100.f, [] { exportReport(); }, "GJ_button_04.png");
-        button(m_menu, "Recalculate", {280.f, 62.f}, 100.f, [this] { run(reanalyze); }, "GJ_button_04.png");
-        button(m_menu, "Undo repair", {390.f, 62.f}, 100.f, [] { restoreMacro(); }, "GJ_button_04.png");
-        button(m_menu, "Quick check", {170.f, 30.f}, 100.f, [this] { run(quickAnalysis); });
-        button(m_menu, "Projections", {280.f, 30.f}, 100.f, [this] { run(projectionReplay); });
-        button(m_menu, "All settings", {390.f, 30.f}, 100.f, [] { openSettingsPopup(Mod::get()); }, "GJ_button_05.png");
+        button(m_menu, "Optimize", {158.f, 62.f}, 76.f, [this] { run(optimizeMacro); });
+        button(m_menu, "Report", {240.f, 62.f}, 76.f, [] { exportReport(); }, "GJ_button_04.png");
+        button(m_menu, "Recalculate", {322.f, 62.f}, 76.f, [this] { run(reanalyze); }, "GJ_button_04.png");
+        button(m_menu, "Undo repair", {404.f, 62.f}, 76.f, [] { restoreMacro(); }, "GJ_button_04.png");
+        button(m_menu, "Quick check", {158.f, 30.f}, 76.f, [this] { run(quickAnalysis); });
+        button(m_menu, "Projections", {240.f, 30.f}, 76.f, [this] { run(projectionReplay); });
+        button(m_menu, "Framegaps", {322.f, 30.f}, 76.f, [this] { run(framegapsReplay); });
+        button(m_menu, "All settings", {404.f, 30.f}, 76.f, [] { openSettingsPopup(Mod::get()); }, "GJ_button_05.png");
     }
 
     void refreshMacros() {
@@ -258,22 +262,28 @@ class MenuPopup : public Popup {
         if (list.empty()) { label("Analyze the level first", {CX, 135.f}, 0.45f); return; }
         if (m_byDifficulty) std::stable_sort(list.begin(), list.end(),
             [](Result const& a, Result const& b) { return a.window < b.window; });
-        constexpr size_t ROWS = 8;
+        constexpr size_t ROWS = 6;
         size_t pages = (list.size() + ROWS - 1) / ROWS;
         m_clickPage = std::min(m_clickPage, pages - 1);
-        label("Window = how many frames you have to hit that click", {CX, 242.f}, 0.3f, {170, 200, 255});
+        label("Skip = omit    Hold = keep holding    Buffer = press early", {CX, 242.f}, 0.3f, {170, 200, 255});
         float const x[] = {140.f, 190.f, 245.f, 300.f, 345.f, 405.f};
-        char const* head[] = {"At", "Input", "Window", "Early", "Late", "Note"};
+        char const* head[] = {"At", "Input", "Window", "Early", "Late", "Check"};
         for (int c = 0; c < 6; ++c) label(head[c], {x[c], 222.f}, 0.32f, {255, 210, 90}, 50.f);
         for (size_t row = 0; row < ROWS; ++row) {
             size_t i = m_clickPage * ROWS + row;
             if (i >= list.size()) break;
             auto const& r = list[i];
-            float y = 202.f - row * 19.f;
+            float y = 200.f - row * 26.f;
             auto color = tierColor(tierOf(r.window));
-            std::string note = r.extra ? "not needed" : r.stale ? "outdated" : r.shift != 0
-                ? fmt::format("moved {:+.3g}f", r.shift) : r.chainLo >= 0
-                ? fmt::format("next {:.3g}-{:.3g}f", r.chainLo, r.chainHi) : "";
+            std::string note = r.stale ? "Outdated" : !r.down ? "" : !r.checked ? "Untested"
+                : r.joined ? "Hold"
+                : r.extra ? "Skip" : "Required";
+            std::string detail = r.shift != 0 ? fmt::format("Moved {:+.3g}f", r.shift) : r.chainLo >= 0
+                ? fmt::format("Next {:.3g}-{:.3g}f", r.chainLo, r.chainHi) : "";
+            if (!r.stale && !detail.empty())
+                label(detail, {284.f, y-10.f}, .23f, {175,205,245}, 145.f);
+            if (r.buffered && !r.stale && !r.joined)
+                label("Buffer", {405.f,y-10.f}, .26f, {110,255,170}, 68.f);
             std::string cells[] = {fmt::format("{:.1f}%", state().end > 0 ? r.time * 100.0 / state().end : 0.0),
                 std::string(r.down ? "press" : "release") + (r.p1 ? "" : " P2"),
                 (r.fine ? fmt::format("{:.2f}", r.window) : fmt::format("{:.3g}", r.window)) + r.tag + "f", fmt::format("{:.3g}", r.early),
@@ -474,18 +484,36 @@ class MenuPopup : public Popup {
             size_t i = it == values.end() ? 0 : (it - values.begin() + 1) % values.size();
             mod->setSettingValue<std::string>(o.key, values[i]);
         }
+        if (std::string_view(o.key) == "hud-in-gameplay") state().quietAfterReplay = false;
         state().markersDirty = true;
         later();
     }
 
     void options() {
-        size_t total = std::size(OPTIONS), pages = (total + OPT_ROWS - 1) / OPT_ROWS;
+        std::vector<size_t> sections{0};
+        for (size_t i = 1; i < std::size(OPTIONS); ++i)
+            if (std::string_view(OPTIONS[i].section) != OPTIONS[i-1].section) sections.push_back(i);
+        size_t pages = sections.size();
+        sections.push_back(std::size(OPTIONS));
+        if (m_categories) {
+            label("Choose a settings category", {CX, 235.f}, .39f, {255,215,110});
+            for (size_t k = 0; k < pages; ++k) {
+                float x = k % 2 == 0 ? 199.f : 361.f;
+                float y = 205.f - 31.f * static_cast<float>(k / 2);
+                button(m_menu, OPTIONS[sections[k]].section, {x,y}, 150.f, [this,k] {
+                    m_optPage = k;
+                    m_categories = false;
+                    later();
+                }, k < 4 ? "GJ_button_01.png" : "GJ_button_04.png");
+            }
+            label("Tap ! next to a setting for help", {CX, 24.f}, .3f, {175,210,255});
+            return;
+        }
         m_optPage = std::min(m_optPage, pages - 1);
-        for (size_t row = 0; row < OPT_ROWS; ++row) {
-            size_t i = m_optPage * OPT_ROWS + row;
-            if (i >= total) break;
+        label(OPTIONS[sections[m_optPage]].section, {CX,235.f}, .42f, {255,215,110});
+        for (size_t i = sections[m_optPage]; i < sections[m_optPage+1]; ++i) {
             Opt const& o = OPTIONS[i];
-            float y = 236.f - row * 25.f;
+            float y = 207.f - static_cast<float>(i - sections[m_optPage]) * 24.f;
             label(o.label, {120.f, y}, 0.33f, {255, 255, 255}, 170.f, 0.f);
             button(m_menu, "!", {432.f, y}, 20.f, [&o] { FLAlertLayer::create(o.label, o.help, "OK")->show(); },
                 "GJ_button_02.png");
@@ -505,9 +533,9 @@ class MenuPopup : public Popup {
                 button(m_menu, "+", {405.f, y}, 20.f, [this, &o] { change(o, 1); });
             }
         }
-        button(m_menu, "<", {220.f, 28.f}, 30.f, [this, pages] { m_optPage = (m_optPage + pages - 1) % pages; later(); });
-        label(fmt::format("Page {}/{}", m_optPage + 1, pages), {CX, 28.f}, 0.35f);
-        button(m_menu, ">", {340.f, 28.f}, 30.f, [this, pages] { m_optPage = (m_optPage + 1) % pages; later(); });
+        button(m_menu, "<", {193.f, 28.f}, 30.f, [this, pages] { m_optPage = (m_optPage + pages - 1) % pages; later(); });
+        button(m_menu, "Categories", {CX, 28.f}, 86.f, [this] { m_categories = true; later(); }, "GJ_button_04.png");
+        button(m_menu, ">", {367.f, 28.f}, 30.f, [this, pages] { m_optPage = (m_optPage + 1) % pages; later(); });
     }
 
 public:

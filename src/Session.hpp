@@ -1,6 +1,8 @@
 #pragma once
 #include <Geode/Geode.hpp>
 #include "Analyzer.hpp"
+#include "AnalysisPlan.hpp"
+#include "Optimizer.hpp"
 #include "Framegaps.hpp"
 #include "Precision.hpp"
 #include "Coach.hpp"
@@ -40,6 +42,7 @@ struct Result {
     double early = 0, late = 0; float x = 0, y = 0;
     float x2 = 0, y2 = 0;
     Habit habit;
+    bool checked = false, buffered = false, joined = false;
     bool extra = false;       // se puede sacar sin morir
     double move = 0, gain = 0; // ruta: mover este click agranda la ventana siguiente
     bool stale = false;       // el nivel cambio despues de medirlo
@@ -76,6 +79,9 @@ struct State {
     bool injecting = false, resetting = false, dead = false, completed = false;
     int deathTick = -1;
 
+    Run analyzed, optimized;
+    opt::Search optimization;
+    bool quietAfterReplay = false;
     Run cur, last, macro;     // macro = copia que se reproduce
     std::vector<Input> queue; // inputs de esta pasada
     size_t next = 0;
@@ -124,7 +130,7 @@ struct State {
     int adapt = 0;               // reintentos moviendo el siguiente press
     struct Slice { float x = 0, min = 0, lo = 0, hi = 0, max = 0, half = 15, lift = 0; };
     std::vector<Slice> proj;                        // camino seguro por frame
-    std::vector<std::vector<float>> samples;
+    std::vector<gaps::Range> samples;
     std::vector<std::pair<int, float>> trial;
     std::vector<cocos2d::CCPoint> refPos;
     std::array<float, 512> mine{};                  // tus ultimas alturas
@@ -137,6 +143,9 @@ struct State {
     std::vector<float> refLift;
     std::vector<float> refHalf;                     // media altura del hitbox por frame
     cocos2d::CCPoint trail;
+    gaps::Box lastBox{};
+    gaps::Box lastPlayed[2]{};
+    bool wasDual = false;
     int trailTick = -1;
     bool markersBuilt = false, idle = false;
     uint64_t runId = 0;
@@ -149,6 +158,12 @@ struct State {
     bool sampled = false;        // ya se ampliaron las muestras de este click
     bool converged = false;      // la prueba volvio al recorrido original
     double settle = 0;
+    std::vector<plan::Probe> probes;
+    size_t probeAt = 0;
+    int trialEnd = 0;
+    plan::BufferCheck buffer;
+    std::vector<size_t> measured;
+    bool directProjection = false, wantGaps = false;
     StartPosObject* startPos = nullptr;
     int align = 0, bestTick = -1; // macro offset search
     double bestOffset = 0;
@@ -188,6 +203,8 @@ void reanalyze();
 void watchLevel();
 void toggleEditorWindows();
 void quickAnalysis();
+void optimizeMacro();
+void clearReplayHUD(GJBaseGameLayer* layer);
 bool shownResult(Result const& r);
 void playSong();
 void stopSong();
@@ -212,7 +229,9 @@ void projLoad(GJGameLevel* level);
 std::string corridorReport();
 void projFrame(GJBaseGameLayer* layer);
 void projRemove(GJBaseGameLayer* layer);
+void clearRings(GJBaseGameLayer* layer);
 void projectionReplay();
+void framegapsReplay();
 void showProjectionCard(GJBaseGameLayer* layer);
 void restoreMacro();
 std::vector<Obj> snapshot(GJBaseGameLayer* layer);

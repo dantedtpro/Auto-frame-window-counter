@@ -16,11 +16,10 @@ struct Fast {
     Ref<CheckpointObject> cp, pending;
     int cpTick = 0, pendingTick = 0;
     bool checking = false, bad = false;
+    bool checkpoints = false, rejoin = false;
+    int target = 0;
 } f;
 
-bool enabled() {
-    return PlayLayer::get() && Mod::get()->getSettingValue<bool>("checkpoints");
-}
 
 // frame donde conviene guardar: antes del rango de prueba y sin botones apretados
 int wanted() {
@@ -39,7 +38,11 @@ int wanted() {
 }
 } // namespace
 
-void fastClear() { f = {}; }
+void fastClear() {
+    f = {};
+    f.checkpoints = PlayLayer::get() && Mod::get()->getSettingValue<bool>("checkpoints");
+    f.rejoin = Mod::get()->getSettingValue<bool>("rejoin");
+}
 bool fastChecking() { return f.checking; }
 
 // cada frame de fisica: guarda la referencia, verifica el checkpoint o detecta que volvio al recorrido original
@@ -64,7 +67,18 @@ void fastTick() {
             std::abs(now.v1 - r.v1) < 0.001 && std::abs(now.v2 - r.v2) < 0.001 && now.u1 == r.u1 && now.u2 == r.u2;
     }
     if (f.checking) { if (!match) f.bad = true; return; }
-    if (s.phase > 2 || !Mod::get()->getSettingValue<bool>("rejoin") || s.tick <= s.settle + 2) { f.same = 0; return; }
+    if ((s.phase == 1 || s.phase == 8) && s.tick <= s.trialEnd) {
+        bool known = t < f.ref.size() && f.ref[t].set;
+        if (s.phase == 1 && known && s.tick > static_cast<int>(s.macro.inputs[s.index].time))
+            s.buffer.omitted(s.tick, match);
+        if (s.phase == 8) {
+            s.buffer.held(s.tick, match);
+            // An immediate change is just another timed input. Allow a
+            // delayed response to finish the trial before classifying it.
+            if (!s.buffer.joining && !s.buffer.consistent && !s.buffer.delayed()) s.converged = true;
+        }
+    }
+    if ((s.phase > 2 && s.phase != 7 && s.phase != 8) || !f.rejoin || s.tick <= s.settle + 2) { f.same = 0; return; }
     f.same = match ? f.same + 1 : 0;
     if (f.same >= 12) s.converged = true;
 }
@@ -73,9 +87,9 @@ void fastTick() {
 void fastStep() {
     auto& s = state();
     auto pl = PlayLayer::get();
-    if (!enabled() || !pl || s.dead || f.ref.empty()) return;
+    if (!f.checkpoints || !pl || s.dead || f.ref.empty()) return;
     if (s.phase == 0 && !f.checking && !f.pending && s.search && s.search->offset == 0) {
-        int t = wanted();
+        int t = f.target;
         if (t > f.cpTick + 60 && s.tick >= t) {
             f.pending = pl->createCheckpoint();
             f.pendingTick = s.tick;
@@ -117,19 +131,29 @@ void fastRestart() {
     auto pl = PlayLayer::get();
     f.pending = nullptr;
     f.same = 0;
-    bool use = enabled() && pl && f.cp && s.phase < 3;
+    if (s.phase == 0 && f.checkpoints && !f.checking && s.search && s.search->offset == 0)
+        f.target = wanted();
+    // The held press may start before the current checkpoint. Use only
+    // an earlier verified snapshot, never one after the removed release.
+    bool previous = s.phase == 8 && f.cpTick >= static_cast<int>(s.buffer.start) &&
+        f.prev && f.prevTick < static_cast<int>(s.buffer.start);
+    int tick = previous ? f.prevTick : f.cpTick;
+    auto* snapshot = previous ? f.prevState : f.state;
+    bool use = f.checkpoints && pl && f.cp && (s.phase < 3 ||
+        (s.phase == 8 && tick < static_cast<int>(s.buffer.start)) ||
+        (s.phase == 7 && tick < s.probes[s.probeAt].press));
     if (use) {
         pl->m_checkpointArray->removeAllObjects();
-        pl->m_checkpointArray->addObject(f.cp);
+        pl->m_checkpointArray->addObject(previous ? f.prev : f.cp);
     }
     restart();
     if (use) {
         pl->m_checkpointArray->removeAllObjects();
-        if (f.state[0].sameMode(pl->m_player1)) f.state[0].applyTo(pl->m_player1);
-        if (f.state[1].sameMode(pl->m_player2)) f.state[1].applyTo(pl->m_player2);
-        s.tick = f.cpTick;
-        s.next = 0;
-        while (s.next < s.queue.size() && static_cast<int>(s.queue[s.next].time) <= f.cpTick) ++s.next;
+        if (snapshot[0].sameMode(pl->m_player1)) snapshot[0].applyTo(pl->m_player1);
+        if (snapshot[1].sameMode(pl->m_player2)) snapshot[1].applyTo(pl->m_player2);
+        s.tick = tick;
+        s.next = std::lower_bound(s.queue.begin(), s.queue.end(), tick + 1,
+            [](Input const& in, int tick) { return in.time < tick; }) - s.queue.begin();
     }
 }
 

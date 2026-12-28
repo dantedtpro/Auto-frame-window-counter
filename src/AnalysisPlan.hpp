@@ -1,0 +1,136 @@
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+namespace afw::plan {
+// New set for each click. Rounding to the CBF grid can collapse several samples.
+inline void candidates(std::vector<int>& out, int early, int late, bool refine) {
+    if (!refine) out.clear();
+    auto add = [&](int offset) {
+        if (std::find(out.begin(), out.end(), offset) == out.end()) out.push_back(offset);
+    };
+    if (!refine) {
+        add(-early);
+        add((late - early) / 2);
+        add(late);
+    } else {
+        for (int k : {1, 2, 4, 5})
+            add(-early + static_cast<int>(std::lround((early + late) * k / 6.0)));
+    }
+}
+
+// Compare the first observable movement with the skip trial. A press that
+// changes movement immediately is an early timing, not a queued jump.
+struct BufferCheck {
+    int effect = -1;
+    bool consistent = true, observed = false;
+    double start = 0;
+    bool joining = false;
+    int changedAt = -1;
+    bool delayed() const { return changedAt >= 0 && changedAt > static_cast<int>(start) + 1; }
+    std::size_t previous = 0;
+    void omitted(int tick, bool same) {
+        if (!same && effect < 0) effect = tick;
+    }
+    void held(int tick, bool same) {
+        if (tick < static_cast<int>(start)) return;
+        if (!same) {
+            if (changedAt < 0) changedAt = tick;
+            consistent = false;
+        }
+        if (tick == effect) observed = true;
+    }
+    bool confirmed(bool survived) const {
+        return survived && effect >= 0 && observed && consistent;
+    }
+};
+template<class Inputs>
+double earlyHold(Inputs const& inputs, std::size_t index) {
+    auto const& press = inputs[index];
+    if (!press.down || press.button != 1 || press.time < 2) return 0;
+    double start = std::max(1., press.time - 6.0);
+    for (auto k = index; k-- > 0;) {
+        auto const& prev = inputs[k];
+        if (prev.p1 != press.p1 || prev.button != press.button) continue;
+        if (prev.down) return 0;
+        start = std::max(start, std::floor(prev.time) + 1.0);
+        break;
+    }
+    return press.time - start >= 2.0 ? start : 0;
+}
+// Remove only the intervening release and re-press of this same button.
+template<class Inputs>
+bool joinHold(Inputs const& inputs, std::size_t index, BufferCheck& b) {
+    auto const& press = inputs[index];
+    if (press.button != 1 || !press.down) return false;
+    auto k = index;
+    while (k > 0) {
+        auto const& up = inputs[--k];
+        if (up.p1 != press.p1 || up.button != press.button) continue;
+        if (up.down || up.time > press.time) return false;
+        for (auto j = k; j > 0;) {
+            auto const& prev = inputs[--j];
+            if (prev.p1 != press.p1 || prev.button != press.button) continue;
+            if (!prev.down) return false;
+            b.previous = k;
+            b.joining = true;
+            b.start = up.time;
+            return true;
+        }
+        return false;
+    }
+    return false;
+}
+
+inline bool showRings(bool editor, bool enabledInEditor, bool replay, bool analyzing, bool projection) {
+    return !analyzing && !projection && (editor ? enabledInEditor : replay);
+}
+
+struct Probe { int press, release, until; };
+// Only insert a tap when P1's jump button is free. Vary the hold on longer gaps.
+template<class Inputs>
+std::vector<Probe> probes(Inputs const& inputs, int end) {
+    std::vector<Probe> out;
+    int start = 1;
+    auto gap = [&](int stop) {
+        if (start < 0 || stop - start < 48) return;
+        int length = stop - start;
+        int n = std::clamp((length + 19) / 20, 3, 96);
+        for (int i = 0; i < n; ++i) {
+            int press = start + 1 + static_cast<int>((length - 9.0) * i / (n - 1));
+            int until = std::min(end, stop + 60);
+            out.push_back({press, press + 4, until});
+            if (i % 3 == 1 && press + 32 < stop)
+                out.push_back({press, press + 32, until});
+        }
+    };
+    for (auto const& in : inputs) {
+        if (!in.p1 || in.button != 1) continue;
+        int tick = static_cast<int>(in.time);
+        if (in.down) {
+            gap(std::min(tick, end));
+            start = -1;
+        } else start = tick + 1;
+    }
+    gap(end);
+    return out;
+}
+
+// Before sorting, a timing edit preserves the index of every input.
+// A deletion keeps the suffix aligned from the end.
+template<class Inputs>
+double lastChange(Inputs const& a, Inputs const& b, double base) {
+    auto i = a.size(), j = b.size();
+    while (i && j) {
+        auto const& x = a[i-1];
+        auto const& y = b[j-1];
+        if (x.time != y.time || x.down != y.down || x.p1 != y.p1 || x.button != y.button) break;
+        --i;
+        --j;
+    }
+    if (i) base = std::max(base, a[i-1].time);
+    for (decltype(j) k = 0; k < j; ++k) base = std::max(base, b[k].time);
+    return base;
+}
+}

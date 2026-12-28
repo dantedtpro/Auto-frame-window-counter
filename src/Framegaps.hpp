@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <unordered_map>
 #include <vector>
 
@@ -54,6 +55,34 @@ struct Column {
         }
     }
 };
+// Convert samples at column centres into shared endpoints. Only join bands
+// with an unambiguous neighbour. A portal or a fork keeps its vertical edge.
+template<class Draw>
+void contours(std::vector<Span>& spans, Draw draw) {
+    std::sort(spans.begin(), spans.end(), [](Span a, Span b) {
+        if (a.x != b.x) return a.x < b.x;
+        return a.low < b.low;
+    });
+    for (std::size_t i = 0; i < spans.size(); ++i) {
+        auto const& a = spans[i];
+        auto side = [&](int direction) {
+            Range edge{a.low, a.high};
+            auto j = static_cast<std::ptrdiff_t>(i) + direction;
+            for (; j >= 0 && static_cast<std::size_t>(j) < spans.size(); j += direction) {
+                auto const& b = spans[j];
+                if (b.x == a.x) continue;
+                if (b.x != a.x + direction) break;
+                if (a.safe != b.safe || a.high <= b.low || b.high <= a.low) continue;
+                // Smooth each boundary independently at splits and merges.
+                if (std::abs(a.low - b.low) <= 3.f) edge.low = (a.low + b.low) * .5f;
+                if (std::abs(a.high - b.high) <= 3.f) edge.high = (a.high + b.high) * .5f;
+            }
+            return edge;
+        };
+        draw(a, side(-1), side(1));
+    }
+}
+
 struct Map {
     std::unordered_map<int, Column> columns;
     void add(Box b, bool survived) {

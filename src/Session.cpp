@@ -15,7 +15,7 @@ static int subDivision() {
 }
 
 static bool needReference() {
-    return !inEditor() || Mod::get()->getSettingValue<bool>("checkpoints") || Mod::get()->getSettingValue<bool>("rejoin");
+    return !inEditor() || Mod::get()->getSettingValue<bool>("find-extra") || Mod::get()->getSettingValue<bool>("checkpoints") || Mod::get()->getSettingValue<bool>("rejoin");
 }
 
 static std::filesystem::path macroPath(GJGameLevel* level);
@@ -29,7 +29,7 @@ static void notify(std::string const& text) {
 void startAttempt() {
     auto& s = state();
     s.tick = 0; s.from = 0; s.accum = 0; s.next = 0;
-    for (auto& r : s.results) r.hit = false;
+    if (s.mode != Mode::Analyze) for (auto& r : s.results) r.hit = false;
     s.dead = s.completed = s.converged = false;
     for (auto& player : s.held) for (auto& key : player) key = false;
     // un intento desde un start position no sirve como run
@@ -135,7 +135,11 @@ void record(GJBaseGameLayer* layer, bool down, int button, bool p1) {
 static void send(GJBaseGameLayer* layer, Input const& in) {
     auto& s = state();
     if (s.mode == Mode::Analyze && (s.phase == 5 || (s.phase == 0 && s.search && s.search->offset == 0))) {
-        for (auto& m : s.macro.inputs) {
+        auto& inputs = s.macro.inputs;
+        auto it = std::lower_bound(inputs.begin(), inputs.end(), in.time,
+            [](Input const& item, double time) { return item.time < time; });
+        for (; it != inputs.end() && it->time == in.time; ++it) {
+            auto& m = *it;
             if (m.time != in.time || m.button != in.button || m.p1 != in.p1 || m.down != in.down) continue;
             if (auto pl = in.p1 ? layer->m_player1 : layer->m_player2) {
                 m.x = pl->getPositionX(); m.y = pl->getPositionY();
@@ -196,6 +200,9 @@ void restart() {
 static void beginBusy(Mode mode) {
     auto& s = state();
     if (mode == Mode::Analyze) {
+        s.measured.clear();
+        s.probes.clear();
+        s.probeAt = 0;
         auto audio = FMODAudioEngine::sharedEngine();
         s.musicVolume = audio->getBackgroundMusicVolume();
         s.sfxVolume = audio->getEffectsVolume();
@@ -246,7 +253,11 @@ void stopBusy(char const* msg) {
         s.muted = false;
     }
     s.projection = s.framegaps = false;
-    if (auto layer = activeLayer()) projRemove(layer);
+    if (auto layer = activeLayer()) {
+        projRemove(layer);
+        clearReplayHUD(layer);
+    }
+    s.idle = false;
     s.search.reset();
     s.queue.clear();
     if (auto pl = PlayLayer::get()) {
@@ -272,6 +283,12 @@ void stopBusy(char const* msg) {
     }
     s.introLeft = 0;
     bool const wasPlay = s.mode == Mode::Play;
+    if (wasPlay && !inEditor()) s.quietAfterReplay = true;
+    if (s.phase == 9) {
+        s.optimization = {};
+        s.optimized = {};
+        s.phase = 0;
+    }
     s.mode = Mode::Record;
     startAttempt();
     if (wasPlay && msg && PlayLayer::get()) playSong(); // el replay la habia tomado
@@ -299,6 +316,10 @@ static bool prepare() {
         return !s.targets.empty() && std::none_of(s.targets.begin(), s.targets.end(),
             [&](double t) { return std::abs(t - i.time) < 0.01; });
     };
+    if (s.measured.empty()) {
+        for (size_t i = 0; i < in.size(); ++i)
+            if (!skip(in[i])) s.measured.push_back(i);
+    }
     while (s.index < in.size() && skip(in[s.index])) ++s.index;
     if (s.index >= in.size()) return false;
 
@@ -326,6 +347,7 @@ static void makeSearch(size_t index) {
     int lo = std::max(-cap, static_cast<int>(std::ceil((prev - me.time) * s.div + 0.5)));
     int hi = std::min(cap, static_cast<int>(std::floor((after - me.time) * s.div - 0.5)));
     s.search.emplace(std::min(lo, 0), std::max(hi, 0), cap, mode);
+    if (s.phase == 2) return; // a different preceding input invalidates cached edges
     for (auto const& r : s.prior)
         if (!r.stale && r.valid() && r.button == me.button && r.p1 == me.p1 && r.down == me.down &&
             std::abs(r.time - me.time) < 0.5) {
@@ -341,14 +363,14 @@ static int deadline() {
     auto& s = state();
     int last = s.macro.completed ? s.macro.end : s.macro.end - 1;
     if (s.phase == 4 && s.quick) return std::min(s.end, last);
-    if (s.phase >= 4) return s.phase == 3 ? std::min(s.goal, last) : last;
+    if (s.phase >= 4 && s.phase != 8) return last;
     if (s.phase == 3) return std::min(s.goal, last);
     auto const& in = s.macro.inputs;
     bool untilNext = Mod::get()->getSettingValue<bool>("until-next");
     int extra = static_cast<int>(Mod::get()->getSettingValue<int64_t>("survive-frames"));
     size_t i = s.phase == 2 ? s.follow : s.index;
     double from = in[i].time;
-    if (s.phase == 1) {
+    if (s.phase == 1 || s.phase == 8) {
         size_t n = find(s.index, true);
         from = n < in.size() ? in[n].time : s.macro.end;
     } else if (untilNext) {
@@ -366,7 +388,7 @@ static int deadline() {
         target += static_cast<int>(std::ceil(std::max(0.0, moved)));
     }
     // no se puede exigir mas de lo que llego el run original
-    return std::min(target, s.macro.completed ? target : s.macro.end - 1);
+    return std::min(target, last);
 }
 
 static constexpr int ALIGN[] = {0, -1, 1, -2, 2};
@@ -385,6 +407,20 @@ static void launch() {
     auto& s = state();
     ++s.trials;
     s.queue = s.macro.inputs;
+    if (s.phase == 0 && !fastChecking() && s.probeAt < s.probes.size() &&
+        (s.index >= s.macro.inputs.size() || s.probes[s.probeAt].press <= s.macro.inputs[s.index].time))
+        s.phase = 7;
+    if (s.phase == 7) {
+        auto const& probe = s.probes[s.probeAt];
+        s.queue.push_back({static_cast<double>(probe.press), 1, true, true});
+        s.queue.push_back({static_cast<double>(probe.release), 1, true, false});
+        s.trialEnd = probe.until;
+        s.settle = probe.release;
+        std::stable_sort(s.queue.begin(), s.queue.end(),
+            [](Input const& a, Input const& b) { return a.time < b.time; });
+        return fastRestart();
+    }
+    s.trialEnd = deadline();
     if (s.phase == 6) shiftMacro(s.queue, ALIGN[s.align]);
     auto shift = [&](size_t i, int units) {
         auto& t = s.queue[i].time;
@@ -431,23 +467,25 @@ static void launch() {
                 s.queue[release].time = f.kind == 2 ? s.queue[s.culprit].time + 1 : s.queue[release].time + f.release;
         }
     }
+    if (s.phase == 8) {
+        if (s.buffer.joining) {
+            s.queue.erase(s.queue.begin() + s.index);
+            s.queue.erase(s.queue.begin() + s.buffer.previous);
+        } else {
+            s.queue[s.index].time = s.buffer.start;
+        }
+    }
     if (s.phase == 1) { // sin este click ni su release
+        s.buffer = {};
         size_t release = find(s.index, false);
-        if (release < s.queue.size()) s.queue.erase(s.queue.begin() + release);
+        if (release < find(s.index, true)) s.queue.erase(s.queue.begin() + release);
         s.queue.erase(s.queue.begin() + s.index);
     }
-    // ultimo input distinto del original
-    s.settle = s.index < s.macro.inputs.size() ? s.macro.inputs[s.index].time : 0; // nunca antes del click probado
-    for (auto const& in : s.macro.inputs)
-        if (std::none_of(s.queue.begin(), s.queue.end(), [&](Input const& q) {
-                return q.time == in.time && q.down == in.down && q.p1 == in.p1 && q.button == in.button; }))
-            s.settle = std::max(s.settle, in.time);
-    for (auto const& q : s.queue)
-        if (std::none_of(s.macro.inputs.begin(), s.macro.inputs.end(), [&](Input const& in) {
-                return q.time == in.time && q.down == in.down && q.p1 == in.p1 && q.button == in.button; }))
-            s.settle = std::max(s.settle, q.time);
-    std::stable_sort(s.queue.begin(), s.queue.end(),
-        [](Input const& a, Input const& b) { return a.time < b.time; });
+    double base = s.index < s.macro.inputs.size() ? s.macro.inputs[s.index].time : 0;
+    s.settle = plan::lastChange(s.macro.inputs, s.queue, base);
+    auto earlier = [](Input const& a, Input const& b) { return a.time < b.time; };
+    if (!std::is_sorted(s.queue.begin(), s.queue.end(), earlier))
+        std::stable_sort(s.queue.begin(), s.queue.end(), earlier);
     fastRestart();
 }
 
@@ -564,7 +602,7 @@ static bool startRoute() {
     auto& s = state();
     auto const& r = s.results.back();
     bool notes = Mod::get()->getSettingValue<bool>("weird-patterns");
-    if (r.extra || (!notes && !Mod::get()->getSettingValue<bool>("route") && !Mod::get()->getSettingValue<bool>("chain")))
+    if (!notes && !Mod::get()->getSettingValue<bool>("route") && !Mod::get()->getSettingValue<bool>("chain"))
         return false;
     if (s.quick) return false; // al editar solo interesa la ventana
     s.follow = find(s.index, true);
@@ -572,7 +610,7 @@ static bool startRoute() {
     int early = static_cast<int>(std::lround(r.early * s.div));
     int late = static_cast<int>(std::lround(r.late * s.div));
     if (early + late == 0) return false;
-    for (int c : {-early, (late - early) / 2, late}) s.cands.push_back(c); // temprano, medio y tarde
+    plan::candidates(s.cands, early, late, false);
     s.sampled = !notes;
     s.counts.clear();
     s.phase = 2;
@@ -667,6 +705,88 @@ void toggleAnalysis() {
     notify(fmt::format("Analyzing {} inputs", s.macro.inputs.size()));
 }
 
+// Optimization runs from the start without a checkpoint or an early rejoin.
+// The live macro and all measured windows stay untouched.
+static void optimizeNext() {
+    auto& s = state();
+    auto& job = s.optimization;
+    while (job.next()) {
+        if (opt::render(s.analyzed.inputs, job, s.queue)) return restart();
+        job.report(false);
+    }
+    if (job.accepted.empty()) return stopBusy("No verified improvement found");
+    auto pl = PlayLayer::get();
+    if (!pl) return stopBusy("Level closed");
+    auto dir = saveDir() / "importar";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) return stopBusy("Cannot create macro folder");
+    auto stamp = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    auto writeCopy = [&](char const* name, Run run) {
+        run.imported = true;
+        auto path = dir / fmt::format("{}-{}-{}.afw.json", name, pl->m_level->m_levelID.value(), stamp);
+        if (std::filesystem::exists(path, ec) || ec) return false;
+        return utils::file::writeString(utf(path), runJson(run).dump(matjson::NO_INDENTATION)).isOk();
+    };
+    if (!writeCopy("Original", s.analyzed) || !writeCopy("Optimized", s.optimized))
+        return stopBusy("Could not save macro copies");
+    auto moved = std::count_if(job.accepted.begin(), job.accepted.end(),
+        [](opt::Change const& c) { return c.kind == opt::Kind::Move; });
+    auto text = fmt::format("Saved in Macros: {} fewer clicks, {} retimed", job.accepted.size()-moved, moved);
+    stopBusy(text.c_str());
+}
+
+void optimizeMacro() {
+    auto& s = state();
+    auto pl = PlayLayer::get();
+    if (busy()) return;
+    if (!pl || pl->m_isPracticeMode) return notify("Open the level in normal mode");
+    if (s.results.empty() || s.analyzed.inputs.empty() || s.temporary ||
+        std::any_of(s.results.begin(), s.results.end(), [](Result const& r) { return r.stale; }))
+        return notify("Run Analyze first to update the route");
+    s.optimization = opt::plan(s.analyzed.inputs, s.results);
+    if (s.optimization.edits.empty()) return notify("No candidates found. Review Options > Click checks");
+    s.optimized = s.analyzed;
+    s.queue = s.analyzed.inputs;
+    s.full = s.quick = s.restore = false;
+    s.phase = 9;
+    beginBusy(Mode::Analyze);
+    fastClear();
+    if (Mod::get()->getSettingValue<bool>("hide-level")) {
+        pl->m_objectLayer->setVisible(false);
+        s.hidden = true;
+    }
+    restart();
+}
+
+static void verifyRoute() {
+    auto& s = state();
+    auto& job = s.optimization;
+    int end = std::max(1, s.analyzed.end - 1);
+    // Imported files may end well before the finish line. Only a real
+    // completion qualifies for a completed run. Partial runs use their end.
+    bool reached = s.completed || (!s.analyzed.completed && s.tick >= end);
+    if (!s.dead && !reached && s.tick < end + 14400) return;
+    bool passed = reached && (!s.dead || (!s.analyzed.completed && s.deathTick >= end));
+    if (!job.attempts) {
+        if (!passed) return stopBusy("Original run failed verification. Analyze again");
+    } else {
+        job.report(passed);
+        if (passed) {
+            s.optimized.inputs = s.queue;
+            if (s.completed) {
+                s.optimized.completed = true;
+                s.optimized.end = s.tick;
+            } else {
+                s.optimized.completed = false;
+                s.optimized.end = s.analyzed.end;
+            }
+        }
+    }
+    optimizeNext();
+}
+
 void stopSong() { FMODAudioEngine::sharedEngine()->stopAllMusic(true); }
 
 void playSong() {
@@ -684,7 +804,9 @@ void togglePlayback() {
     if (busy()) return stopBusy("Stopped");
     if (!canStart(activeLayer())) return;
     s.queue = s.macro.inputs;
-    s.framegaps = false;
+    s.directProjection = s.wantProjection;
+    s.framegaps = s.wantGaps;
+    s.wantGaps = false;
     s.projection = s.wantProjection;
     s.wantProjection = false;
     beginBusy(Mode::Play);
@@ -705,7 +827,7 @@ void stepBusy(GJBaseGameLayer* layer) {
             restart();
             return showProjectionCard(PlayLayer::get());
         }
-        if ((s.dead || s.completed) && s.projection && !s.framegaps && PlayLayer::get()) {
+        if ((s.dead || s.completed) && s.projection && !s.directProjection && !s.framegaps && PlayLayer::get()) {
             projRemove(layer);
             s.framegaps = true;
             restart();
@@ -714,12 +836,19 @@ void stepBusy(GJBaseGameLayer* layer) {
         if (s.dead || s.completed) stopBusy(s.dead ? "The run died" : "Replay finished");
         return;
     }
+    if (s.mode == Mode::Analyze && s.phase == 9) return verifyRoute();
     if (s.mode != Mode::Analyze || !s.search) return;
-    int end = deadline();
+    int end = s.trialEnd;
     bool died = s.dead && s.deathTick < end;
     if (!died && !s.completed && !s.converged && !s.dead && s.tick < end) return;
-    if (s.mode == Mode::Analyze) projEnd(!died);
+    projEnd(!died);
 
+    if (s.phase == 7) {
+        ++s.probeAt;
+        s.phase = 0;
+        if (s.index >= s.macro.inputs.size() && s.probeAt == s.probes.size()) return finish(layer);
+        return launch();
+    }
     if (s.phase == 6) { // does the macro survive with this offset?
         if (!died) {
             shiftMacro(s.macro.inputs, ALIGN[s.align]);
@@ -740,13 +869,18 @@ void stepBusy(GJBaseGameLayer* layer) {
     }
     if (s.phase == 5) { // termino la pasada de referencia
         s.phase = 0;
+        if (!s.temporary && !inEditor() && !died)
+            s.probes = plan::probes(s.macro.inputs, s.macro.end - (s.macro.completed ? 0 : 1));
+        s.measured.clear();
+        if (!prepare()) return finish(layer);
+        s.clickAt = std::chrono::steady_clock::now();
         return launch();
     }
     if (s.phase == 0 && fastChecking()) {
         fastVerify(died);
         return launch();
     }
-    if (s.phase >= 3) {
+    if (s.phase >= 3 && s.phase != 8) {
         if (s.phase == 4) checkStep(died);
         else repairStep(!died);
         if (s.phase == -1) return finish(layer);
@@ -767,7 +901,33 @@ void stepBusy(GJBaseGameLayer* layer) {
     bool more = false; // queda otra prueba para este mismo click
     bool baseline = s.phase == 0 && s.search->offset == 0 && !died;
     if (s.phase == 1) {
-        s.results.back().extra = !died;
+        auto& result = s.results.back();
+        result.checked = true;
+        result.extra = !died;
+        bool join = plan::joinHold(s.macro.inputs, s.index, s.buffer);
+        if (!join) s.buffer.start = plan::earlyHold(s.macro.inputs, s.index);
+        if (join || (s.buffer.start > 0 && s.buffer.effect > static_cast<int>(result.time))) {
+            s.phase = 8;
+            more = true;
+        } else more = startRoute();
+    } else if (s.phase == 8) {
+        auto& result = s.results.back();
+        // When omission kills the player, a surviving continuous hold is a
+        // valid replacement even if the jump now happens earlier.
+        if (s.buffer.joining && !died && (!result.extra || s.buffer.confirmed(true))) {
+            result.joined = result.buffered = true;
+        } else if (s.buffer.joining) {
+            s.buffer.joining = false;
+            s.buffer.start = plan::earlyHold(s.macro.inputs, s.index);
+            s.buffer.consistent = true;
+            s.buffer.observed = false;
+            s.buffer.changedAt = -1;
+            if (s.buffer.start > 0 && s.buffer.effect > static_cast<int>(result.time))
+                return launch();
+        } else {
+            result.buffered = s.buffer.confirmed(!died) ||
+                (!result.extra && !died && s.buffer.delayed() && s.buffer.changedAt <= s.buffer.effect);
+        }
         more = startRoute();
     } else if (s.search->report(!died); !s.search->done) {
         more = true;
@@ -784,7 +944,7 @@ void stepBusy(GJBaseGameLayer* layer) {
             if (*hi - *lo >= std::max(1, s.div / 4)) {
                 auto const& r = s.results.back();
                 int early = static_cast<int>(std::lround(r.early * s.div)), late = static_cast<int>(std::lround(r.late * s.div));
-                for (int k : {1, 2, 4, 5}) s.cands.push_back(-early + static_cast<int>(std::lround((early + late) * k / 6.0)));
+                plan::candidates(s.cands, early, late, true);
             }
         }
         if (s.counts.size() < s.cands.size()) {
@@ -798,9 +958,9 @@ void stepBusy(GJBaseGameLayer* layer) {
             auto [lo, hi] = std::minmax_element(s.counts.begin(), s.counts.end());
             r.chainLo = static_cast<double>(*lo) / s.div;
             r.chainHi = static_cast<double>(*hi) / s.div;
-            if (Mod::get()->getSettingValue<bool>("weird-patterns") && s.counts.size() > 4) {
+            if (Mod::get()->getSettingValue<bool>("weird-patterns") && s.counts.size() >= 2) {
                 std::vector<std::pair<int, int>> order; // por posicion del click anterior
-                for (size_t k = 1; k < s.counts.size(); ++k) order.push_back({s.cands[k], s.counts[k]});
+                for (size_t k = 0; k < s.counts.size(); ++k) order.push_back({s.cands[k], s.counts[k]});
                 std::sort(order.begin(), order.end());
                 std::vector<double> values;
                 for (auto const& [at, count] : order) values.push_back(static_cast<double>(count) / s.div);
@@ -847,7 +1007,10 @@ void stepBusy(GJBaseGameLayer* layer) {
         double took = std::chrono::duration<double>(now - s.clickAt).count();
         s.clickAt = now;
         s.perClick = s.perClick > 0 ? s.perClick * 0.85 + took * 0.15 : took;
-        if (!prepare()) return finish(layer);
+        if (!prepare()) {
+            if (s.probeAt == s.probes.size()) return finish(layer);
+            s.phase = 7;
+        }
     }
     if (baseline && more && s.phase == 0) fastPromote(); // comprueba el checkpoint nuevo antes de usarlo
     launch();
@@ -875,12 +1038,14 @@ matjson::Value analysisJson() {
         o["t"] = r.time; o["b"] = r.button; o["p1"] = r.p1; o["d"] = r.down; o["w"] = r.window;
         o["m"] = r.tag; o["e"] = r.early; o["l"] = r.late; o["x"] = r.x; o["y"] = r.y;
         o["nt"] = r.note; o["fi"] = r.fine; o["md"] = r.mode; o["u"] = r.x2; o["v"] = r.y2; o["st"] = r.stale; o["sh"] = r.shift; o["dl"] = r.delta; o["cl"] = r.chainLo; o["ch"] = r.chainHi;
+        o["checked"] = r.checked; o["buffered"] = r.buffered; o["joined"] = r.joined;
         o["x2"] = r.extra; o["mv"] = r.move; o["g"] = r.gain;
         o["n"] = r.habit.n; o["s"] = r.habit.sum; o["q"] = r.habit.sq;
         list.push(std::move(o));
     }
     auto root = matjson::Value::object();
     root["end"] = s.end;
+    if (!s.analyzed.inputs.empty() && !s.full) root["sourceRun"] = runJson(s.analyzed);
     root["l"] = s.lstar; root["k"] = s.linked;
     root["hash"] = std::to_string(s.savedHash);
     root["results"] = std::move(list);
@@ -912,6 +1077,8 @@ static void finish(GJBaseGameLayer* layer) {
     updatePrecision();
     if (s.quick) s.end = s.macro.end;
     s.savedHash = inEditor() ? s.seen : 0;
+    if (whole) s.analyzed = s.macro;
+    else s.analyzed = {};
     if (whole) { clearResume(layer->m_level); storeAnalysis(layer->m_level); }
     if (s.canRepair) { // copia de la macro original para deshacer
         auto path = macroPath(layer->m_level);
@@ -920,10 +1087,12 @@ static void finish(GJBaseGameLayer* layer) {
         s.last = s.macro;
         save(layer->m_level, s.last);
     }
-            std::string csv = "n,frame,boton,jugador,tipo,ventana,marca\n";
+            std::string csv = "n,frame,boton,jugador,tipo,ventana,marca,necesario,buffer_confirmado\n";
             int n = 0;
-            for (auto const& x : s.results) csv += fmt::format("{},{:.4f},{},{},{},{:.4f},{}\n",
-                ++n, x.time, x.button, x.p1 ? 1 : 2, x.down ? "press" : "release", x.window, x.tag);
+            for (auto const& x : s.results) csv += fmt::format("{},{:.4f},{},{},{},{:.4f},{},{},{}\n",
+                ++n, x.time, x.button, x.p1 ? 1 : 2, x.down ? "press" : "release", x.window, x.tag,
+                !x.checked || x.stale ? "" : x.extra ? "no" : "si",
+                !x.checked || x.stale ? "" : x.joined ? "hold" : x.buffered ? "buffer" : "no");
             if (!s.temporary) (void) utils::file::writeString(utf(saveDir() /
                 fmt::format("resultados-{}.csv", fileKey(layer->m_level))), csv);
             saveResults(layer->m_level);
@@ -1012,6 +1181,7 @@ void loadResults(GJGameLevel* level) {
 void parseResults(matjson::Value root) {
     auto& s = state();
     s.end = static_cast<int>(root["end"].asInt().unwrapOr(0));
+    s.analyzed = root["sourceRun"].isObject() ? parseRun(root["sourceRun"]) : Run{};
     s.savedHash = std::strtoull(root["hash"].asString().unwrapOr("0").c_str(), nullptr, 10);
     for (auto const& o : root["results"]) {
         Result r{o["t"].asDouble().unwrapOr(0), static_cast<int>(o["b"].asInt().unwrapOr(1)),
@@ -1031,6 +1201,9 @@ void parseResults(matjson::Value root) {
         r.chainLo = o["cl"].asDouble().unwrapOr(-1);
         r.chainHi = o["ch"].asDouble().unwrapOr(-1);
         r.extra = o["x2"].asBool().unwrapOr(false);
+        r.checked = o["checked"].asBool().unwrapOr(r.extra);
+        r.buffered = o["buffered"].asBool().unwrapOr(false);
+        r.joined = o["joined"].asBool().unwrapOr(false);
         r.move = o["mv"].asDouble().unwrapOr(0);
         r.gain = o["g"].asDouble().unwrapOr(0);
         r.habit.n = static_cast<int>(o["n"].asInt().unwrapOr(0));
@@ -1119,9 +1292,12 @@ std::string overlayText() {
     auto& s = state();
     if (s.mode != Mode::Analyze)
         return std::chrono::steady_clock::now() - s.feedbackAt < std::chrono::milliseconds(1800) ? s.feedback : std::string();
+    if (s.phase == 9) return s.optimization.attempts == 0 ? std::string("Checking original route\nF6 cancels") :
+        fmt::format("Optimizing - trial {} of up to {}\n{} edits verified - F6 cancels",
+            s.optimization.attempts, opt::Search::limit, s.optimization.accepted.size());
     if (!s.quick && s.phase == 6) return "Matching the macro to the level...\nF6 cancels";
     if (!s.quick && s.phase == 5) return "Preparing: one full run first\nF6 cancels";
-    if (!s.quick && s.phase >= 3) return s.fixing ? fmt::format("Fixing the macro: {} clicks moved\nF6 cancels", s.moved.size()) : "Fixing the clicks that now die...\nF6 cancels";
+    if (!s.quick && s.phase >= 3 && s.phase <= 4) return s.fixing ? fmt::format("Fixing the macro: {} clicks moved\nF6 cancels", s.moved.size()) : "Fixing the clicks that now die...\nF6 cancels";
     if (!s.search) return "";
     if (s.quick) {
         float done = progress();
@@ -1130,7 +1306,10 @@ std::string overlayText() {
             static_cast<int>(done * 100), std::ceil(spent * (1 - done) / done))
             : std::string("Measuring the changed click\nF6 cancels");
     }
-    size_t total = s.macro.inputs.size(), at = s.index;
+    if (s.phase == 7) return fmt::format("Mapping open paths {} of {}\nF6 cancels", s.probeAt + 1, s.probes.size());
+    size_t total = s.measured.size();
+    size_t at = std::lower_bound(s.measured.begin(), s.measured.end(), s.index) - s.measured.begin();
+    if (at >= total) return "Finishing analysis";
     int left = s.perClick > 0 ? static_cast<int>(s.perClick * (total - at)) : -1;
     return fmt::format("Analyzing click {} of {}\n{}  -  F6 cancels", at + 1, total,
         left < 0 ? std::string("Estimating time") : left >= 60 ? fmt::format("About {}m {}s left", left / 60, left % 60)
@@ -1139,6 +1318,8 @@ std::string overlayText() {
 
 float progress() {
     auto& s = state();
+    if (s.mode == Mode::Analyze && s.phase == 9)
+        return std::clamp(static_cast<float>(s.tick) / std::max(1,s.analyzed.end), 0.f, 1.f);
     if (s.mode == Mode::Analyze && s.quick) {
         double part = s.end > 0 ? std::min(1.0, static_cast<double>(s.tick) / s.end) : 0;
         return static_cast<float>(std::min(0.95, (std::max(0, s.trials - 1) + part) / s.expected));
