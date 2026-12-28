@@ -448,7 +448,6 @@ void showIntro(GJBaseGameLayer* layer) {
                 : fmt::format("({:.1f}-{:.1f}ms)", b.lo * 1000 / 240.0, b.hi * 1000 / 240.0), x, y, 0.4f, 1, tierColor(i), rw);
         }
     }
-    }
     parent->addChild(card, 2000);
     if (state().mode == Mode::Play) stopSong();
     s.introLeft = static_cast<float>(setting<double>("intro-seconds"));
