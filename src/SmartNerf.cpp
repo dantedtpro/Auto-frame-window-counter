@@ -531,7 +531,7 @@ class NerfPopup : public Popup {
     CCLabelBMFont* detail=nullptr;
     CCMenuItemSpriteExtra *less=nullptr,*more=nullptr,*findButton=nullptr,*applyButton=nullptr;
     CCDrawNode* map=nullptr;
-    CCLabelBMFont* text(std::string const& value,float y,float sx,float sy) {
+    CCLabelBMFont* text(std::string const& value,float y,float scale) {
         auto label=CCLabelBMFont::create(value.c_str(),"bigFont.fnt");
         label->setPosition({190.f,y});
         label->setAlignment(kCCTextAlignmentCenter);
