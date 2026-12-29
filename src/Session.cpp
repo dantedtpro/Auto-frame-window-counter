@@ -440,12 +440,20 @@ static void launch() {
     s.cache.begin(s.macro.inputs,s.queue,timing);
     if (s.phase == 7) {
         auto const& probe = s.probes[s.probeAt];
-        s.queue.push_back({static_cast<double>(probe.press), 1, true, true});
-        s.queue.push_back({static_cast<double>(probe.release), 1, true, false});
+        auto earlier=[](Input const& a,Input const& b){return a.time<b.time;};
+        if(!std::is_sorted(s.queue.begin(),s.queue.end(),earlier))
+            std::stable_sort(s.queue.begin(),s.queue.end(),earlier);
+        // Insert after ties, just like the
+        // previous append + stable sort, including simultaneous dual inputs.
+        auto insertEdge=[&](double tick,bool down) {
+            auto at=std::upper_bound(s.queue.begin(),s.queue.end(),tick,
+                [](double value,Input const& edge){return value<edge.time;});
+            s.queue.insert(at,Input{tick,1,true,down});
+        };
+        insertEdge(probe.press,true);
+        insertEdge(probe.release,false);
         s.trialEnd = probe.until;
         s.settle = probe.release;
-        std::stable_sort(s.queue.begin(), s.queue.end(),
-            [](Input const& a, Input const& b) { return a.time < b.time; });
         return fastRestart();
     }
     s.trialEnd = deadline();

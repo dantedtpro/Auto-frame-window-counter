@@ -73,6 +73,14 @@ bool fastChecking() { return f.checking; }
 void fastTick() {
     auto& s = state();
     if (s.dead || s.mode != Mode::Analyze || s.phase == 9 || (s.phase >= 3 && s.phase <= 4) || s.phase == 6) return;
+    // Before the last modified input, these trials cannot rejoin.
+    // Always keep checkpoint verification and the full branch prefix.
+    if (!f.checking && (s.phase==0 || s.phase==2 || s.phase==7) &&
+        (!f.rejoin || s.tick<=s.settle+2) &&
+        !(s.phase==2 && f.branch.cp && s.tick>f.branch.tick && s.tick<=f.branch.boundary)) {
+        f.same=0;
+        return;
+    }
     auto layer = activeLayer();
     if (!layer || !layer->m_player1 || !layer->m_player2) return;
     auto a = layer->m_player1;

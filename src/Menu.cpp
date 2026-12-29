@@ -58,7 +58,7 @@ class MenuPopup : public Popup {
     bool init(geode::Function<void()> resume) {
         if (!Popup::init(460.f, 290.f, "GJ_square02.png")) return false;
         m_resume = std::move(resume);
-        this->setTitle("Auto Frame Window");
+        this->setTitle("Auto Frame Window 1.30.0");
         if (auto logo = CCSprite::create("afw-button.png"_spr)) {
             logo->setScale(34.f / logo->getContentWidth());
             logo->setPosition({58.f, 265.f});

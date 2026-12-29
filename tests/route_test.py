@@ -199,6 +199,37 @@ int main(){
  for(int i=1;i<=7;++i) assert(job.channel(true,360));
  assert(!job.channel(true,360));
  assert(job.channel(true,500));
+ clearRoute();
+ job.independent=true;
+ job.planner.current={40,64,120,160};
+ job.partner.current={52,87};
+ job.tolerance.begin(job.planner.current);
+ job.tolerance.index=3;job.tolerance.variant=3;
+ float before=routeProgress();
+ assert(job.timingTotal()==6 && job.timingDone()==3);
+ job.select(true);
+ job.tolerance={};job.tolerance.begin(job.planner.current);
+ assert(job.timingTotal()==6 && job.timingDone()==4);
+ assert(routeProgress()>before && routeProgress()<.95f);
+ result.clear();pl->l.m_twoPlayerMode=false;pl->m_gameState.m_isDualMode=false;
+ s.last={};
+ for(int i=0;i<450;++i){
+    int at=100+80*i+i%3*3;
+    s.last.inputs.push_back({double(at),1,true,true});
+    s.last.inputs.push_back({double(at+20+i%7),1,true,false});
+ }
+ int previousWrites=written, previousStarts=resets, steps=0;
+ startRouteSearch(pl);
+ while(result.empty() && steps<250000) {
+    ++steps;
+    s.tick+=4;
+    while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick) ++s.next;
+    if(s.tick>=36200) s.completed=true;
+    stepRoute();
+ }
+ assert(written==previousWrites+1 && s.queue.size()==900 && resets-previousStarts==3603);
+ for(size_t i=0;i<s.queue.size();++i) assert(s.queue[i].time==s.last.inputs[i].time && s.queue[i].down==s.last.inputs[i].down);
+ std::cout<<steps<<" updates, "<<resets-previousStarts<<" trials"<<std::endl;
  puts("Section timing reuse and alternate channel passed");
  puts("Separate P1/P2 search and timing, dash, slope, teleport and divergent dual passed");
  puts("Verified export, checkpoint, no timeout and inconsistent finish passed");

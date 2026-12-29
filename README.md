@@ -1,4 +1,4 @@
-# Auto Frame Window Counter v1.29.9
+# Auto Frame Window Counter v1.30.0
 
 Practice and analysis only. Do not use it for records.
 

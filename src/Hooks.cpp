@@ -66,7 +66,7 @@ class $modify(GJBaseGameLayer) {
             s.accum = 0;
             ++s.tick;
             if (s.mode==afw::Mode::Analyze && s.phase==afw::routePhase) {
-                if(auto pl=PlayLayer::get(); pl && pl==this && !s.resetting)
+                if(auto pl=PlayLayer::get(); pl && static_cast<GJBaseGameLayer*>(pl)==this && !s.resetting)
                     afw::sampleFlight(pl,s.tick-1);
                 afw::inject(this);
             }

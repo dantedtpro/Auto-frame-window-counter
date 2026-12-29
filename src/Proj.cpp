@@ -32,6 +32,15 @@ static gaps::Box boxOf(PlayerObject* player) {
 void projTick(GJBaseGameLayer* layer) {
     auto& s = state();
     if (!layer->m_player1) return;
+    if (s.mode==Mode::Analyze) {
+        if (s.dead) return;
+        if (s.phase!=5) {
+            if (s.phase!=0 && s.phase!=7 && s.phase!=1 && s.phase!=10 &&
+                !(s.phase==2 && s.centeredRoute)) return;
+            if (s.quick || s.temporary || fastChecking()) return;
+            if (s.phase==7 && s.tick<s.probes[s.probeAt].press) return;
+        }
+    }
     auto pos = layer->m_player1->getPosition();
     size_t t = static_cast<size_t>(s.tick);
     if (s.mode == Mode::Play && s.framegaps) {
@@ -55,9 +64,7 @@ void projTick(GJBaseGameLayer* layer) {
         s.gapTrial.push_back({boxOf(layer->m_player1),s.tick,0});
         if (layer->m_gameState.m_isDualMode && layer->m_player2)
             s.gapTrial.push_back({boxOf(layer->m_player2),s.tick,1});
-    } else if (s.phase == 0 || s.phase == 7 || s.phase == 1 || s.phase == 10 || (s.phase == 2 && s.centeredRoute)) {
-        if (s.quick || s.temporary || fastChecking()) return;
-        if (s.phase == 7 && s.tick < s.probes[s.probeAt].press) return;
+    } else {
         if (t < s.refPos.size() && std::abs(pos.y - s.refPos[t].y) >= .5f)
             s.trial.push_back({s.tick, pos.y});
         bool dual = layer->m_gameState.m_isDualMode && layer->m_player2;

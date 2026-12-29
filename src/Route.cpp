@@ -77,7 +77,14 @@ struct Job {
     std::array<route::Flight,2> flight;
     std::vector<Events> seeds;
     std::vector<Anchor> anchors;
-    Clock::time_point start,verifyStart;
+    Clock::time_point start,verifyStart,timingStart;
+    std::size_t timingSkipped=0;
+    std::size_t timingTotal() const {
+        return tolerance.base.size()+(independent?partner.current.size():0);
+    }
+    std::size_t timingDone() const {
+        return tolerance.index+(second?partner.current.size():0);
+    }
     route::Trend trend;
     int lastAnchor=0;
     int verify=0, finishTick=0, anchorTick=0, maxTick=0;
@@ -136,7 +143,6 @@ void launchRoute(PlayLayer* pl) {
         // Full verification always rebuilds input metadata from tick zero.
         if(job.verify || p.trials==1) s.queue.clear();
         auto common=std::min(s.queue.size(),p.current.size());
-        while(common && s.queue[common-1].time!=p.current[common-1]) --common;
         for(std::size_t i=0;i<common;++i)
             if(s.queue[i].time!=p.current[i]) {common=i; break;}
         s.queue.resize(common);
@@ -341,10 +347,14 @@ void stepRoute() {
         return nextRoute(pl);
     }
     if(!failed && !s.completed) {
+        // Reuse the last released state before the earliest shifted press
+        // across all four timing checks. Never snapshot a shifted input.
+        bool nearPress=t.active() && !t.variant && t.index%2==0 &&
+            s.tick>=t.base[t.index]-7 && s.tick>=job.lastAnchor+8;
         if((!t.active() || s.tick<t.base[t.index]-2) &&
            !job.verify && !p.check && job.checkpoints && stable(a) &&
            (!dual || stable(pl->m_player2)) && s.next%2==0 &&
-           s.tick>=job.lastAnchor+96 &&
+           (nearPress || s.tick>=job.lastAnchor+96) &&
            (!job.independent || std::count_if(s.queue.begin(),s.queue.begin()+s.next,[](auto const& e){return e.p1;})%2==0) &&
            pl->m_player2) {
             Anchor snap;
@@ -391,6 +401,8 @@ void stepRoute() {
             } else p.current.resize(s.next);
             p.check=0;
             t.begin(p.current);
+            job.timingStart=Clock::now();
+            job.timingSkipped=t.index;
             return checkTiming(pl);
         }
         if(s.next==s.queue.size() && job.verify==1) {
@@ -450,15 +462,27 @@ void stepRoute() {
 
 float routeProgress() {
     if(job.segmentDeath) return .9f*job.best;
-    if(job.tolerance.active()) return .9f+.05f*float(job.tolerance.index)/job.tolerance.base.size();
+    if(job.tolerance.active()) return .9f+.05f*(float(job.timingDone())+.25f*job.tolerance.variant)/job.timingTotal();
     if(job.verify) return .95f+.025f*(job.verify-1+std::min(1.f,float(state().tick)/std::max(1,job.maxTick)));
     return .9f*job.best;
 }
 std::string routeStatus() {
     auto elapsed=std::chrono::duration<double>(Clock::now()-job.start).count();
     if(job.segmentDeath) return fmt::format("Checking section  {}%\nETA --   -   F6 cancels",int(job.best*100));
-    if(job.tolerance.active()) return fmt::format("Checking timing  {} / {}\nETA --   -   F6 cancels",
-        job.tolerance.index+1,job.tolerance.base.size());
+    if(job.tolerance.active()) {
+        auto count=job.timingDone();
+        auto total=job.timingTotal();
+        auto seconds=std::chrono::duration<double>(Clock::now()-job.timingStart).count();
+        double done=double(count)+.25*job.tolerance.variant;
+        double measured=done-job.timingSkipped;
+        std::string eta="ETA --";
+        if(measured>=2. && seconds>=1.) {
+            auto left=std::max(1LL,static_cast<long long>(std::ceil(seconds*(total-done)/measured)));
+            eta=fmt::format("ETA {}m {:02d}s",left/60,left%60);
+        }
+        return fmt::format("Checking timing{}  {} / {}\n{}   -   F6 cancels",
+            job.independent?(job.second?" P2":" P1"):"",count+1,total,eta);
+    }
     double part=job.verify ? routeProgress() : job.best;
     double remaining=job.trend.estimate(elapsed);
     std::string eta=job.trend.stalled(elapsed) ? "ETA -- (searching)" : "ETA -- (measuring)";
