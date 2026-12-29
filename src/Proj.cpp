@@ -74,7 +74,8 @@ void projTick(GJBaseGameLayer* layer) {
         auto box=boxOf(layer->m_player1);
         if (!s.gapReferenceSafe || dual || t >= s.refPos.size() || t>=s.refHalf.size() ||
             pos.x != s.refPos[t].x || pos.y != s.refPos[t].y ||
-            box.h!=2*s.refHalf[t] || box.w!=box.h)
+            box.h!=2*s.refHalf[t] || box.w!=box.h || t>=s.refLift.size() ||
+            lift(layer->m_player1)!=s.refLift[t] || layer->m_player1->m_wasTeleported)
             s.gapTrial.push_back({box,s.tick,0,layer->m_player1->m_wasTeleported});
         if (dual) s.gapTrial.push_back({boxOf(layer->m_player2),s.tick,1,layer->m_player2->m_wasTeleported});
     }
@@ -307,7 +308,7 @@ public:
 Tiles* trails[2]{};
 void buildGaps(CCNode* root) {
     auto& s = state();
-    auto red = Tiles::make(root, 0, {.91f, .12f, .12f, .22f});
+    auto red = Tiles::make(root, 0, {.95f, .09f, .10f, .41f});
     red->rect(-10000000.f, -10000000.f, 20000000.f, 20000000.f);
     struct Batch { Tiles *safe, *edge, *failed; };
     std::unordered_map<int, Batch> chunks[2];

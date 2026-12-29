@@ -76,7 +76,16 @@ struct BufferCheck {
     int changedAt = -1;
     bool delayed() const { return changedAt >= 0 && changedAt > static_cast<int>(start) + 1; }
     std::size_t previous = 0;
+    int firstCompared=-1, lastCompared=-1;
+    bool contiguous=true;
+    bool unchanged(double press,double release,int through) const {
+        return effect<0 && contiguous && firstCompared==int(press)+1 &&
+               lastCompared>=through && through>int(release);
+    }
     void omitted(int tick, bool same) {
+        if(firstCompared<0) firstCompared=tick;
+        else if(lastCompared+1!=tick) contiguous=false;
+        lastCompared=tick;
         if (!same && effect < 0) effect = tick;
     }
     void held(int tick, bool same) {
@@ -138,15 +147,34 @@ inline double shorterRelease(double press, double release, int div) {
     double tap = press + (release-press > 1. ? 1. : 1./std::max(1,div));
     return tap + 1.e-7 < release ? tap : 0.;
 }
-struct Probe { int press, release, until; bool p1=true; };
+// Keep replay inputs intact. Only exclude edges straddling a restore
+// when the two sides cannot be separated by a full physics tick.
+template<class Inputs,class Edge>
+void markSeam(Inputs& inputs,Edge& edge,int at,std::size_t prefix) {
+    if(!inputs.empty()) edge.time=std::max(edge.time,inputs.back().time);
+    if(at<0 || edge.time>at+2.) return;
+    for(auto i=inputs.size();i>0;--i) {
+        auto& prev=inputs[i-1];
+        if(edge.time-prev.time>1.+1.e-7) break;
+        if(prev.p1!=edge.p1 || prev.button!=edge.button) continue;
+        if(i<=prefix && prev.down!=edge.down) prev.practiceSeam=edge.practiceSeam=true;
+        break;
+    }
+}
+struct Probe { int press, release, until; bool p1=true; int again=0; bool interrupt=false; };
 // Only insert a tap when the selected player's jump button is free. Vary the hold on longer gaps.
 template<class Inputs>
 std::vector<Probe> probes(Inputs const& inputs, int end,bool p1=true) {
     std::vector<Probe> out;
-    int start = 1;
+    int start = 1, heldFrom=-1;
     auto gap = [&](int stop) {
-        if (start < 0 || stop - start < 48) return;
+        if (start < 0 || stop - start < 16) return;
         int length = stop - start;
+        if(length<48) {
+            int press=start+length/2-2;
+            out.push_back({press,press+4,std::min(end,stop+60),p1});
+            return;
+        }
         int n = std::clamp((length + 19) / 20, 3, 96);
         for (int i = 0; i < n; ++i) {
             int press = start + 1 + static_cast<int>((length - 9.0) * i / (n - 1));
@@ -154,6 +182,11 @@ std::vector<Probe> probes(Inputs const& inputs, int end,bool p1=true) {
             out.push_back({press, press + 4, until,p1});
             if (i % 3 == 1 && press + 32 < stop)
                 out.push_back({press, press + 32, until,p1});
+            // Two inputs can reach a second platform or orb that no single tap reaches.
+            if(i%3==0 && press+64<stop)
+                out.push_back({press,press+5,until,p1,press+56});
+            if(i%4==2 && press+80<stop)
+                out.push_back({press,press+72,until,p1});
         }
     };
     for (auto const& in : inputs) {
@@ -162,7 +195,15 @@ std::vector<Probe> probes(Inputs const& inputs, int end,bool p1=true) {
         if (in.down) {
             gap(std::min(tick, end));
             start = -1;
-        } else start = tick + 1;
+            heldFrom=tick;
+        } else {
+            if(heldFrom>=0 && tick<=end && tick-heldFrom>=72) {
+                int at=heldFrom+(tick-heldFrom)/3;
+                out.push_back({at,at+16,std::min(end,tick+60),p1,0,true});
+            }
+            heldFrom=-1;
+            start=tick+1;
+        }
     }
     gap(end);
     return out;

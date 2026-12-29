@@ -127,7 +127,7 @@ int main(int argc,char**){
       assert(s.queue[s.index+1].time==s.queue[s.index].time+1);
       if (s.index%4==0){s.dead=true;s.deathTick=s.tick-10;}
   }
-  if(s.phase==7){++paths;assert(s.queue.size()==902);}
+  if(s.phase==7){++paths;auto p=s.probes.at(s.probeAt);assert(s.queue.size()==(p.again?904:902));assert(s.settle==(p.again?p.again+4:p.release));}
   else if(s.phase==1){
    ++skips;
    assert(s.queue.size()==898);
@@ -358,6 +358,24 @@ int main(int argc,char**){
  assert(probes==14 && s.results.size()==8);
  for(int i=1;i<8;++i) assert(s.results[i].note.starts_with("Same timing"));
  puts("Seven consecutive notes, fourteen uncached repeat searches passed");
+ for(int kind=0;kind<4;++kind) {
+    s=State{};fastClear();s.mode=Mode::Analyze;
+    s.macro.inputs={{20.,1,true,true},{20.5,1,true,false}};
+    s.macro.end=60;
+    s.macro.completed=true;
+    assert(prepare());s.phase=1;
+    s.results.push_back({20.,1,true,true,1.,""});
+    launch();s.tick=s.trialEnd;
+    for(int tick=21;tick<=s.tick;++tick) {
+        if(kind==3 && tick==25)continue;
+        s.buffer.omitted(tick,kind!=1 || tick!=22);
+    }
+    if(kind==2){s.dead=true;s.deathTick=30;}
+    stepBusy(nullptr);
+    assert(s.results[0].valid()==(kind!=0));
+    if(!kind)assert(s.results[0].window==0 && s.results[0].tag=="skip" && s.macro.inputs.size()==2);
+ }
+ puts("Inert, route-changing, required and incomplete micro-click checks passed");
 
 
 }

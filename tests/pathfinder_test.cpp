@@ -37,6 +37,13 @@ int main(){
     p.push({},120,false,0);
     assert(p.next());
     assert(solve()==solve());
+    Live live;live.enabled=true;live.begin(1);
+    for(int i=0;i<350;i++)live.current[0].add(float(i),0,i,false);
+    assert(live.current[0].count==96);
+    live.current[0].add(800,1,351,true);
+    live.collision(false,8,352,801,1);
+    live.begin(2);
+    assert(live.failed.count==96 && live.failed.at(95).cut && !live.current[0].count && live.impact);
     Trend t;
     t.observe(0,.25);t.observe(4,.26);t.observe(8,.28);
     assert(t.estimate(8)>0 && t.stalled(21) && t.estimate(21)==0);

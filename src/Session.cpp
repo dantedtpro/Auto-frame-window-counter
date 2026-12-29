@@ -30,6 +30,7 @@ static void notify(std::string const& text) {
 void startAttempt() {
     auto& s = state();
     s.heard=-1;
+    s.restoredAt=-1; s.restoredInputs=0; s.fullStep=0;
     s.tick = 0; s.from = 0; s.accum = 0; s.next = 0;
     if (s.mode != Mode::Analyze) for (auto& r : s.results) r.hit = false;
     s.dead = s.completed = s.converged = false;
@@ -120,7 +121,7 @@ static void capturePartner(Input& input,GJBaseGameLayer* layer) {
 void record(GJBaseGameLayer* layer, bool down, int button, bool p1) {
     auto& s = state();
     if (s.mode != Mode::Record || s.dead || s.cur.inputs.size() >= 20000) return;
-    if (s.resetting || s.tick == 0) return;
+    if (s.resetting || s.checkpointIO || s.tick == 0) return;
     if (button < 1 || button > 3 || (button != 1 && !layer->m_isPlatformer)) return;
     bool& held = s.held[p1 ? 0 : 1][button];
     if (held == down) return;
@@ -136,6 +137,7 @@ void record(GJBaseGameLayer* layer, bool down, int button, bool p1) {
         in.mode = modeOf(pl);
         capturePartner(in,layer);
     }
+    if(s.cur.stitched) plan::markSeam(s.cur.inputs,in,s.restoredAt,s.restoredInputs);
     s.cur.inputs.push_back(in);
 }
 
@@ -353,6 +355,7 @@ static bool prepare() {
     auto const& in = s.macro.inputs;
     auto releaseMode = Mod::get()->getSettingValue<std::string>("release-mode");
     auto skip = [&](Input const& i) {
+        if (i.practiceSeam) return true;
         if (s.targets.empty() && !i.down && (releaseMode == "Off" || (releaseMode == "Ship, wave, robot, swing" && !i.hold))) return true;
         return !s.targets.empty() && std::none_of(s.targets.begin(), s.targets.end(),
             [&](Input const& t) { return t.p1==i.p1 && t.button==i.button && t.down==i.down &&
@@ -362,7 +365,23 @@ static bool prepare() {
         for (size_t i = 0; i < in.size(); ++i)
             if (!skip(in[i])) s.measured.push_back(i);
     }
-    while (s.index < in.size() && skip(in[s.index])) ++s.index;
+    while(s.index<in.size()) {
+        auto const& e=in[s.index];
+        if(skip(e)) {++s.index;continue;}
+        if(!e.down) {
+            auto press=opt::neighbor(in,s.index,-1);
+            if(press<in.size() && in[press].down) {
+                auto it=std::find_if(s.results.rbegin(),s.results.rend(),[&](auto const& r){
+                    return r.p1==e.p1 && r.button==e.button && r.down;
+                });
+                if(it!=s.results.rend() && it->time==in[press].time && it->tag=="skip") {
+                    ++s.index;
+                    continue;
+                }
+            }
+        }
+        break;
+    }
     if (s.index >= in.size()) return false;
 
     s.phase = 0;
@@ -484,25 +503,34 @@ static void launch() {
         s.phase = 7;
     bool timing = (s.phase == 0 || s.phase == 2) && !fastChecking();
     s.centeredRoute = s.phase == 2 && s.cands[s.counts.size()] == 0;
-    s.cache.begin(s.macro.inputs,s.queue,timing);
     if (s.phase == 7) {
-        auto const& probe = s.probes[s.probeAt];
-        auto earlier=[](Input const& a,Input const& b){return a.time<b.time;};
-        if(!std::is_sorted(s.queue.begin(),s.queue.end(),earlier))
-            std::stable_sort(s.queue.begin(),s.queue.end(),earlier);
-        // Insert after ties, just like the
-        // previous append + stable sort, including simultaneous dual inputs.
+        auto const& probe=s.probes[s.probeAt];
+        // Keep original ties first. Copy each unmodified range just once
+        // even for a pair of taps, without shifting the entire suffix.
+        s.cache.reusable=s.cache.hit=s.cache.eligible=false;
+        auto const& original=s.macro.inputs;
+        auto from=original.begin();
+        s.queue.clear();
+        s.queue.reserve(original.size()+4);
         auto insertEdge=[&](double tick,bool down) {
-            auto at=std::upper_bound(s.queue.begin(),s.queue.end(),tick,
+            auto to=std::upper_bound(from,original.end(),tick,
                 [](double value,Input const& edge){return value<edge.time;});
-            s.queue.insert(at,Input{tick,1,probe.p1,down});
+            s.queue.insert(s.queue.end(),from,to);
+            s.queue.push_back({tick,1,probe.p1,down});
+            from=to;
         };
-        insertEdge(probe.press,true);
-        insertEdge(probe.release,false);
+        insertEdge(probe.press,!probe.interrupt);
+        insertEdge(probe.release,probe.interrupt);
+        if(probe.again) {
+            insertEdge(probe.again,true);
+            insertEdge(probe.again+4,false);
+        }
+        s.queue.insert(s.queue.end(),from,original.end());
         s.trialEnd = probe.until;
-        s.settle = probe.release;
+        s.settle = probe.again ? probe.again+4 : probe.release;
         return fastRestart();
     }
+    s.cache.begin(s.macro.inputs,s.queue,timing);
     s.trialEnd = deadline();
     if (s.phase == 6) shiftMacro(s.queue, ALIGN[s.align]);
     auto shift = [&](size_t i, int units) {
@@ -759,6 +787,16 @@ static bool startRoute() {
     return true;
 }
 
+// An edge constrained by adjacent commands can have only the zero
+// offset available. Test omission before treating that as a real 1F.
+static bool microCandidate() {
+    auto& s=state();
+    auto const& inputs=s.macro.inputs;
+    auto up=opt::neighbor(inputs,s.index,1);
+    if(up>=inputs.size() || inputs[up].down) return false;
+    return inputs[up].time-inputs[s.index].time<=1.0000001 || s.results.back().window<=1.;
+}
+
 static bool checkHold() {
     auto& s = state();
     auto const& in = s.macro.inputs;
@@ -917,7 +955,8 @@ void pathfinder() {
     s.search.reset();
     beginBusy(Mode::Analyze);
     fastClear();
-    if(Mod::get()->getSettingValue<bool>("hide-level")) {
+    if(!Mod::get()->getSettingValue<bool>("pathfinder-live") &&
+       Mod::get()->getSettingValue<bool>("hide-level")) {
         pl->m_objectLayer->setVisible(false);
         s.hidden=true;
     }
@@ -986,10 +1025,29 @@ void playSong() {
     videoMusic();
 }
 
+bool beginReplayGaps() {
+    auto& s=state();
+    auto pl=PlayLayer::get();
+    if(!pl || s.mode!=Mode::Play || s.projection || s.resetting || s.mapsOutdated ||
+       s.gapSpans.empty() || !s.gapKey || gaps::identity(s.macro)!=s.gapKey ||
+       !Mod::get()->getSettingValue<bool>("projections-in-replay")) return false;
+    s.projection=s.framegaps=true;
+    s.queue=s.macro.inputs;
+    clearReplayHUD(pl);
+    restart();
+    showProjectionCard(pl);
+    return true;
+}
+
 void togglePlayback() {
     auto& s = state();
-    if (busy()) return stopBusy("Stopped");
+    if (busy()) { if(beginReplayGaps()) return; return stopBusy("Stopped"); }
     if (!canStart(activeLayer())) return;
+    // Normal play may have replaced the best run since the analysis.
+    // Keep an explicitly imported macro selected.
+    if(!s.macro.imported && !s.analyzed.inputs.empty() && !s.mapsOutdated &&
+       !s.gapSpans.empty() && gaps::identity(s.analyzed)==s.gapKey)
+        s.macro=s.analyzed;
     if(s.wantProjection && gaps::identity(s.macro)!=s.gapKey) {
         if(!s.analyzed.inputs.empty() && gaps::identity(s.analyzed)==s.gapKey) s.macro=s.analyzed;
         else return notify("Run Analyze for this macro first");
@@ -1009,14 +1067,7 @@ void stepBusy(GJBaseGameLayer* layer) {
     auto& s = state();
     if (s.mode == Mode::Play) {
         bool finished=s.completed || (s.macro.end>0 && s.tick>=s.macro.end);
-        if (finished && !s.dead && !s.projection && !s.gapSpans.empty() && PlayLayer::get() &&
-            gaps::identity(s.macro)==s.gapKey &&
-            Mod::get()->getSettingValue<bool>("projections-in-replay")) {
-            clearReplayHUD(layer);
-            s.framegaps=s.projection=true;
-            restart();
-            return showProjectionCard(layer);
-        }
+        if((finished || s.dead) && beginReplayGaps()) return;
         if (s.dead || finished) stopBusy(s.dead ? "The run died" : "Replay finished");
         return;
     }
@@ -1127,12 +1178,22 @@ void stepBusy(GJBaseGameLayer* layer) {
         result.checked = true;
         result.extra = !died;
         result.routeChanged = s.buffer.effect >= 0;
-        bool join = plan::joinHold(s.macro.inputs, s.index, s.buffer);
-        if (!join) s.buffer.start = plan::earlyHold(s.macro.inputs, s.index);
-        if (join || (s.buffer.start > 0 && s.buffer.effect > static_cast<int>(result.time))) {
-            s.phase = 8;
-            more = true;
-        } else more = checkHold();
+        if(result.extra && microCandidate() &&
+           s.buffer.unchanged(result.time,s.macro.inputs[opt::neighbor(s.macro.inputs,s.index,1)].time,
+                              std::min(s.tick,s.trialEnd))) {
+            // Preserve both commands for replay. No measured timing belongs
+            // to this tap or its paired release.
+            result.tag="skip";
+            result.window=result.early=result.late=0;
+            result.note.clear();
+        } else {
+            bool join = plan::joinHold(s.macro.inputs, s.index, s.buffer);
+            if (!join) s.buffer.start = plan::earlyHold(s.macro.inputs, s.index);
+            if (join || (s.buffer.start > 0 && s.buffer.effect > static_cast<int>(result.time))) {
+                s.phase = 8;
+                more = true;
+            } else more = checkHold();
+        }
     } else if (s.phase == 8) {
         auto& result = s.results.back();
         // When omission kills the player, a surviving continuous hold is a
@@ -1245,7 +1306,7 @@ void stepBusy(GJBaseGameLayer* layer) {
                 break;
             }
         if (in.down && s.results.back().valid()) {
-            if (!s.quick && Mod::get()->getSettingValue<bool>("find-extra")) { s.phase = 1; more = true; }
+            if (!s.quick && (Mod::get()->getSettingValue<bool>("find-extra") || microCandidate())) { s.phase = 1; more = true; }
             else more = startRoute();
         }
     }
@@ -1341,8 +1402,8 @@ static void finish(GJBaseGameLayer* layer) {
     }
             std::string csv = "n,frame,boton,jugador,tipo,ventana,marca,necesario,buffer_confirmado,hold\n";
             int n = 0;
-            for (auto const& x : s.results) csv += fmt::format("{},{:.4f},{},{},{},{:.4f},{},{},{},{}\n",
-                ++n, x.time, x.button, x.p1 ? 1 : 2, x.down ? "press" : "release", x.window, x.tag,
+            for (auto const& x : s.results) csv += fmt::format("{},{:.4f},{},{},{},{},{},{},{},{}\n",
+                ++n, x.time, x.button, x.p1 ? 1 : 2, x.down ? "press" : "release", x.tag=="skip"?std::string{}:fmt::format("{:.4f}",x.window), x.tag,
                 !x.checked || x.stale ? "" : x.extra ? (x.routeChanged ? "ruta" : "no") : "si",
                 !x.checked || x.stale ? "" : x.joined ? "keep" : x.buffered ? "buffer" : "no",
                 !x.holdTested || x.stale ? "" : x.needsHold ? "si" : x.holdChanged ? "ruta" : "no");
@@ -1532,6 +1593,7 @@ matjson::Value runJson(Run const& run) {
     auto list = matjson::Value::array();
     for (auto const& in : run.inputs) {
         auto o = matjson::Value::object();
+        if(in.practiceSeam) o["seam"]=true;
         o["t"] = in.time; o["b"] = in.button; o["p1"] = in.p1; o["d"] = in.down;
         o["x"] = in.x; o["y"] = in.y; o["h"] = in.hold; o["f"] = in.fly; o["g"] = in.mode; o["dual"]=in.sharedDual; o["u"] = in.x2; o["v"] = in.y2;
         list.push(std::move(o));
@@ -1586,6 +1648,7 @@ Run parseRun(matjson::Value root) {
         auto& input=run.inputs.back();
         if(!std::isfinite(input.x) || !std::isfinite(input.y) ||
            !std::isfinite(input.x2) || !std::isfinite(input.y2)) return {};
+        input.practiceSeam=run.stitched && o["seam"].asBool().unwrapOr(false);
         input.sharedDual=o.contains("dual") ? o["dual"].asBool().unwrapOr(false) : (input.x2!=0 || input.y2!=0);
     }
     return run;

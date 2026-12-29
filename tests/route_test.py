@@ -105,13 +105,21 @@ int main(){
  }
  assert(result.starts_with("Physics stopped") && job.trials==2);
  result.clear();startRouteSearch(pl);
+ job.lastGain-=std::chrono::seconds(25); launchRoute(pl);
+ assert(job.recovering && !job.anchorTick);
+ job.lastGain-=std::chrono::seconds(66);
+ assert(continueRouteSearch() && !result.empty() && !written);
+ result.clear();startRouteSearch(pl);
  pl->frozen=true;
  s.tick=240;stepRoute();s.tick=14640;stepRoute();
  assert(!result.empty() && !written && job.lastProblem==14640);
  pl->frozen=false;
  result.clear();startRouteSearch(pl);
  job.failures=4095;job.frontier=300;
- routeCollision(true,8);s.tick=s.deathTick=300;s.dead=true;stepRoute();
+ s.tick=296;pl->m_gameState.m_isDualMode=true;sampleFlight(pl,s.tick);
+ s.tick=s.deathTick=300;routeCollision(true,8);
+ assert(routeView().second && routeView().failed.count==1 && routeView().failedAt==300 && routeView().object==8);
+ s.dead=true;stepRoute();pl->m_gameState.m_isDualMode=false;
  assert(!result.empty() && job.problemP2 && job.problemID==8 && job.lastProblem==300 && !written);
  result.clear();startRouteSearch(pl);
  job.planner.push({},120,false,0);
@@ -120,6 +128,7 @@ int main(){
  result.clear();startRouteSearch(pl);
  int full=0;
  for(int i=0;result.empty() && i<5000;++i){
+    if(continueRouteSearch())continue;
     s.tick+=4;
     while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick) ++s.next;
     if(s.tick==360){
@@ -130,7 +139,7 @@ int main(){
     if(s.tick>=500) {s.completed=true; if(job.verify){assert(!job.anchorTick); ++full;}}
     stepRoute();
  }
- assert(!pl->checkpoints.stored && directLoads>0 && loaded==directLoads);
+ assert(!pl->checkpoints.stored && directLoads==0 && loaded>0);
  assert(full==2 && loaded>0 && written==1 && result.starts_with("Verified"));
  assert(s.latestRoute=="./importar/test.afw.json" && std::filesystem::exists(s.latestRoute));
  auto back=parseRun(utils::file::readJson(s.latestRoute.string()).unwrap());
@@ -165,6 +174,7 @@ int main(){
  startRouteSearch(pl);
  bool narrow=false,alternative=false;
  for(int i=0;i<10000 && result.empty();++i){
+    if(continueRouteSearch())continue;
     s.tick+=4;
     while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick) ++s.next;
     if(s.tick==160){
@@ -182,6 +192,7 @@ int main(){
  result.clear();startRouteSearch(pl);
  bool releaseRejected=false;
  for(int i=0;i<10000 && result.empty();++i){
+    if(continueRouteSearch())continue;
     s.tick+=4;
     while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick) ++s.next;
     if(s.tick==200){
@@ -202,6 +213,7 @@ int main(){
  startRouteSearch(pl);
  bool checked[2]={};
  for(int i=0;i<30000 && result.empty();++i) {
+    if(continueRouteSearch())continue;
     s.tick+=4;
     while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick) ++s.next;
     if(job.tolerance.active()) checked[job.second]=true;
@@ -220,6 +232,7 @@ int main(){
  startRouteSearch(pl);
  bool checked[2]={};
  for(int i=0;i<30000 && result.empty();++i) {
+    if(continueRouteSearch())continue;
     s.tick+=4;
     while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick) ++s.next;
     if(job.tolerance.active()) checked[job.second]=true;
@@ -286,6 +299,7 @@ int main(){
  startRouteSearch(pl);
  while(result.empty() && steps<250000) {
     ++steps;
+    if(continueRouteSearch())continue;
     s.tick+=4;
     while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick) ++s.next;
     if(s.tick>=36200) s.completed=true;
@@ -302,6 +316,7 @@ int main(){
  int courseSteps=0;
  int leads[]={61,95,34,76,121,53,20,86,113,48,99,37};
  while(result.empty() && ++courseSteps<2000000) {
+    if(continueRouteSearch())continue;
     s.tick+=4;
     while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick) ++s.next;
     if(s.tick%240==0 && s.tick<=2880) {

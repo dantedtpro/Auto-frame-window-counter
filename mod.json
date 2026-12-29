@@ -5,7 +5,7 @@
   },
   "id": "dantedtpro.auto-frame-window",
   "name": "Auto Frame Window Counter",
-  "version": "v1.36.1",
+  "version": "v1.38.0",
   "developer": "dantedtpro",
   "description": "Measures frame windows by replaying your run or a macro. For practice and analysis only.",
   "settings": {
@@ -158,6 +158,12 @@
     "reuse-previous": {
       "name": "Reuse previous analysis",
       "description": "Test previously measured edges first. Interior timings still require individual checks.",
+      "type": "bool",
+      "default": true
+    },
+    "pathfinder-live": {
+      "name": "Pathfinder Live",
+      "description": "Watch current and failed paths, player tracks and the last collision during search. Overrides Hide level for Pathfinder only.",
       "type": "bool",
       "default": true
     },
@@ -335,7 +341,7 @@
     },
     "projections-in-replay": {
       "name": "Frame Gaps in replay",
-      "description": "Play the hitbox map after a completed replay or recording.",
+      "description": "Show the matching map when a replay finishes or is stopped. Press Replay again to close the map.",
       "type": "bool",
       "default": true
     },

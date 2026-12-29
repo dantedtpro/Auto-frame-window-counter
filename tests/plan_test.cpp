@@ -2,7 +2,7 @@
 #include <cassert>
 #include <cstdio>
 #include <set>
-struct Input { double time; int button=1; bool p1=true, down=true; };
+struct Input { double time; int button=1; bool p1=true, down=true, practiceSeam=false; };
 int main() {
     using namespace afw::plan;
     std::vector<int> choices;
@@ -28,6 +28,8 @@ int main() {
     for(auto p:trials) {
         assert(p.press>=previous && p.press<p.release && p.release<p.until && p.until<=500);
         previous=p.press;
+        if(p.again) assert(p.release<p.again && p.again+4<p.until);
+        if(p.interrupt) {assert(p.press>120 && p.release<200);continue;}
         if(p.release<120) first=true;
         else if(p.press>200 && p.release<300) mid=true;
         else if(p.press>355) tail=true;
@@ -38,7 +40,20 @@ int main() {
     assert(probes(std::vector<Input>{}, 240).size()>5);
     auto two=probes(std::vector<Input>{{12,1,false,true},{185,1,false,false}},300,false);
     assert(!two.empty());
-    for(auto p:two) assert(!p.p1 && p.press>185);
+    for(auto p:two) assert(!p.p1 && (p.interrupt ? p.press>12 && p.release<185 : p.press>185));
+    assert(std::any_of(two.begin(),two.end(),[](auto p){return p.interrupt;}));
+    assert(std::any_of(trials.begin(),trials.end(),[](auto p){return p.again;}));
+    assert(!probes(std::vector<Input>{},28).empty());
+    std::vector<Input> edges{{90.5},{90.75,1,false,true}};
+    Input seam{90.,1,true,false};
+    markSeam(edges,seam,90,2);
+    assert(seam.practiceSeam && edges[0].practiceSeam && !edges[1].practiceSeam && seam.time==90.75);
+    edges.push_back(seam);
+    Input real{91.,1,true,true};
+    markSeam(edges,real,90,2);
+    assert(!real.practiceSeam);
+    Input late{95.,1,false,false};
+    markSeam(edges,late,90,2);assert(!late.practiceSeam);
     auto changed=run;
     assert(lastChange(run,changed,70)==70);
     changed[0].time=156;

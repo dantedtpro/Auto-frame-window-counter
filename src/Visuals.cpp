@@ -1,4 +1,5 @@
 #include "Session.hpp"
+#include "Pathfinder.hpp"
 #include <Geode/binding/EditorUI.hpp>
 #include <Geode/binding/FMODAudioEngine.hpp>
 
@@ -72,6 +73,8 @@ void clearRings(GJBaseGameLayer* layer) {
 
 void clearReplayHUD(GJBaseGameLayer* layer) {
     clearRings(layer);
+    if(layer && layer->m_objectLayer)
+        if(auto trace=layer->m_objectLayer->getChildByID("route-live"_spr)) trace->removeFromParent();
     if (auto parent = hudParent(layer))
         for (auto id : {"hud"_spr, "intro"_spr, "proj-hud"_spr})
             if (auto node = parent->getChildByID(id)) node->removeFromParent();
@@ -86,7 +89,7 @@ static void drawMarkers(GJBaseGameLayer* layer) {
     root->setID("markers"_spr);
     int count = 0;
     for (auto const& r : state().results) {
-        if (r.valid() && !listed(r)) continue;
+        if (r.tag=="skip" || (r.valid() && !listed(r))) continue;
         if (++count > 1500) continue;
         auto c = r.valid() ? tierColor(tierOf(r.window)) : ccColor3B{160, 160, 160};
         auto one = CCNode::create();
@@ -174,7 +177,7 @@ static void drawNote(CCNode* hud, float scale) {
     node->setUserObject(CCString::create(text));
     hud->addChild(node);
     auto win = CCDirector::get()->getWinSize();
-    float y = win.height - 23, height = 28.f * scale;
+    float y = win.height - 23, height = 23.f * scale;
     size_t start = 0;
     while (start < text.size()) {
         auto end = std::min(text.find('\n', start), text.size());
@@ -199,12 +202,73 @@ static void drawNote(CCNode* hud, float scale) {
         row->setScale(fit);
         row->setPosition({win.width * .59f - x * fit * .5f, y});
         node->addChild(row);
-        y -= height;
+        y -= height * fit;
         start = end + 1;
     }
 }
 
 // HUD estilo video: contadores arriba-izq, ms/Hz debajo, precision abajo-izq, % arriba
+// Draw once per displayed frame. Simulation samples stay in world space.
+static void drawRouteView(GJBaseGameLayer* layer,CCNode* hud) {
+    auto const& live=routeView();
+    if(!live.enabled || !layer->m_objectLayer) return;
+    auto world=layer->m_objectLayer;
+    auto ink=static_cast<CCDrawNode*>(world->getChildByID("route-live"_spr));
+    if(!ink) {
+        ink=CCDrawNode::create();
+        ink->setID("route-live"_spr);
+        world->addChild(ink,10001);
+    }
+    ink->clear();
+    auto trail=[&](route::Live::Trail const& path,ccColor4F tint,float radius) {
+        for(int i=1;i<path.count;++i) {
+            auto& a=path.at(i-1);
+            auto& b=path.at(i);
+            if(b.cut || (a.x==b.x && a.y==b.y)) continue;
+            auto color=tint;
+            color.a*=.18f+.82f*float(i)/path.count;
+            ink->drawSegment({a.x,a.y},{b.x,b.y},radius,color);
+        }
+    };
+    trail(live.failed,{1.f,.30f,.22f,.72f},1.35f);
+    trail(live.current[0],{.16f,.88f,1.f,1.f},1.55f);
+    trail(live.current[1],{1.f,.82f,.22f,1.f},1.55f);
+    if(live.impact) {
+        auto p=live.contact;
+        for(float d:{-6.f,6.f}) {
+            ink->drawSegment({p.x-6,p.y-d},{p.x+6,p.y+d},2.3f,{.13f,.04f,.04f,.9f});
+            ink->drawSegment({p.x-6,p.y-d},{p.x+6,p.y+d},1.25f,{1.f,.32f,.24f,1.f});
+        }
+    }
+    auto win=CCDirector::get()->getWinSize();
+    auto bar=static_cast<CCLayerColor*>(hud->getChildByID("live-panel"));
+    if(!bar) {
+        bar=CCLayerColor::create({12,19,26,194},278.f,32.f);
+        bar->setID("live-panel");
+        hud->addChild(bar);
+        for(int i=0;i<2;++i) {
+            auto label=CCLabelBMFont::create("", "bigFont.fnt");
+            label->setID(i?"impact":"attempt");
+            label->setPosition({139.f,i?9.f:22.f});
+            bar->addChild(label);
+        }
+    }
+    bar->setPosition({win.width*.5f-139.f,win.height-55.f});
+    auto title=static_cast<CCLabelBMFont*>(bar->getChildByID("attempt"));
+    auto detail=static_cast<CCLabelBMFont*>(bar->getChildByID("impact"));
+    setText(title,fmt::format("Pathfinder Live   Try {}   Tick {}",live.attempt,state().tick));
+    title->limitLabelWidth(268.f,.33f,.18f);
+    if(live.failedAt>=0) {
+        detail->setColor({255,166,135});
+        auto object=live.object?fmt::format("   Object {}",live.object):std::string{};
+        setText(detail,fmt::format("Last hit   {}   Tick {}{}",live.second?"P2":"P1",live.failedAt,object));
+    } else {
+        detail->setColor({155,227,247});
+        setText(detail,"P1 cyan     P2 gold     Last hit red");
+    }
+    detail->limitLabelWidth(268.f,.27f,.16f);
+}
+
 void refreshVisuals(GJBaseGameLayer* layer) {
     auto& s = state();
     bool rings = plan::showRings(inEditor(), s.showInEditor, s.mode == Mode::Play,
@@ -270,6 +334,7 @@ void refreshVisuals(GJBaseGameLayer* layer) {
         for (auto id : {"ms", "hz", "share", "lstar", "percent", "info"}) add(id);
         parent->addChild(hud, 1000);
     }
+    if(s.mode==Mode::Analyze && s.phase==routePhase) drawRouteView(layer,hud);
     hud->setVisible(s.mode == Mode::Analyze || setting<bool>("overlay"));
     if (!hud->isVisible()) return;
 

@@ -52,6 +52,7 @@ struct Anchor {
     }
 };
 struct Job {
+    route::Live live;
     route::Planner planner, partner;
     bool independent=false, second=false, lostSecond=false;
     int transition=-1;
@@ -101,6 +102,14 @@ struct Job {
         return tolerance.index+(second?partner.current.size():0);
     }
     route::Trend trend;
+    // Wall clock protection independent of attempt counters. Time portals
+    // and loops can keep advancing ticks while the route never gets farther.
+    Clock::time_point lastGain;
+    std::size_t timingBest[2]{};
+    int verifiedThrough[2]{};
+    bool recovering=false;
+    void gained() {lastGain=Clock::now(); recovering=false;}
+    double stagnant() const {return std::chrono::duration<double>(Clock::now()-lastGain).count();}
     int lastAnchor=0;
     int previousTick=0, idle=0, recoveries=0, trials=0;
     long long simulated=0;
@@ -151,6 +160,7 @@ void launchRoute(PlayLayer* pl) {
     auto& p=job.planner;
     ++p.trials;
     ++job.trials;
+    if(job.live.enabled) job.live.begin(job.trials);
     job.lastMotion=0;
     job.localBest=-1.f;
     job.ground={};
@@ -191,6 +201,16 @@ void launchRoute(PlayLayer* pl) {
             s.queue.push_back({double(p.current[i]),1,true,i%2==0});
     }
     job.patched=job.tolerance.active()?int(job.tolerance.index):-1;
+    if(!job.verify && !job.tolerance.active() && !job.recovering && job.stagnant()>=24.) {
+        // Drop suspect anchors and try a fresh approach. Do not reuse a
+        // failed prefix derived from a different checkpoint trajectory.
+        job.recovering=true;
+        job.anchors.clear();
+        job.timings={};
+        job.tolerance.passed=0;
+        p.rejected.clear();
+        job.fromStart=true;
+    }
     if(job.verify || !job.checkpoints || job.fromStart) {
         job.fromStart=false;
         return restart();
@@ -201,20 +221,13 @@ void launchRoute(PlayLayer* pl) {
     for(auto it=anchors.rbegin();it!=anchors.rend();++it) {
         if(job.tolerance.active() && it->tick>=job.tolerance.base[job.tolerance.index]-2) continue;
         if((p.check && it->tick>=p.horizon()) || !it->matches(s.queue)) continue;
-        // Let resetLevel restore the matching snapshot in one pass. Never
-        // replace a checkpoint already owned by the player or another mod.
+        // The search owns this reference. Never insert it into Practice.
         CheckpointObject* snapshot=it->checkpoint;
-        auto list=pl->m_checkpointArray;
-        bool direct=list && list->count()==0;
         s.loadedCheckpoint=nullptr;
-        if(direct) list->addObject(snapshot);
         restart();
-        if(direct) list->removeObject(snapshot);
-        if(s.loadedCheckpoint!=snapshot) {
-            s.resetting=true;
-            pl->loadFromCheckpoint(snapshot);
-            s.resetting=false;
-        }
+        s.resetting=true;
+        pl->loadFromCheckpoint(snapshot);
+        s.resetting=false;
         if(it->dual!=pl->m_gameState.m_isDualMode || !pl->m_player1 || !pl->m_player2 || !it->player[0].sameMode(pl->m_player1) ||
            (pl->m_gameState.m_isDualMode && !it->player[1].sameMode(pl->m_player2))) {
             job.anchors.clear();
@@ -237,7 +250,7 @@ void launchRoute(PlayLayer* pl) {
 
 void routeFailed(char const* status) {
     auto object=job.problemID?fmt::format(", object {}",job.problemID):std::string{};
-    auto msg=fmt::format("{} at tick {} ({}{}). {}. Nothing saved.",status,job.lastProblem,
+    auto msg=fmt::format("{} at tick {} ({}{}).\n{}. Nothing saved.",status,job.lastProblem,
         job.problemP2?"P2":"P1",object,job.reason);
     stopBusy(msg.c_str());
 }
@@ -251,7 +264,7 @@ void nextRoute(PlayLayer* pl,bool other=false) {
         p.edit=-1;
         if(p.accept(std::move(e))) return launchRoute(pl);
     }
-    if(p.next(96)) return launchRoute(pl);
+    if(p.next(32)) return launchRoute(pl);
     if(p.yielded) {
         job.pending=other?Job::Pending::Other:Job::Pending::Search;
         return;
@@ -379,11 +392,13 @@ void saveRoute(PlayLayer* pl) {
 }
 } // namespace
 
+route::Live const& routeView() {return job.live;}
 void clearRoute() {job=Job{};}
 
 void startRouteSearch(PlayLayer* pl) {
     clearRoute();
-    job.start=Clock::now();
+    job.start=job.lastGain=Clock::now();
+    job.live.enabled=Mod::get()->getSettingValue<bool>("pathfinder-live");
     job.independent=pl->m_level->m_twoPlayerMode;
     job.checkpoints=Mod::get()->getSettingValue<bool>("checkpoints");
     auto& s=state();
@@ -402,12 +417,27 @@ void startRouteSearch(PlayLayer* pl) {
 }
 
 
-void routeCollision(bool second,int objectID) {job.lostSecond=second;job.collisionID=objectID;}
+void routeCollision(bool second,int objectID) {
+    job.lostSecond=second;job.collisionID=objectID;
+    if(!job.live.enabled) return;
+    auto pl=PlayLayer::get();
+    if(!pl) return;
+    auto p=second?pl->m_player2:pl->m_player1;
+    if(p) job.live.collision(second,objectID,state().tick,p->getPositionX(),p->getPositionY());
+}
 
 void sampleFlight(PlayLayer* pl,int tick) {
     auto a=pl->m_player1;
     if(!a || job.flat) return;
     bool dual=pl->m_gameState.m_isDualMode && pl->m_player2;
+    if(job.live.enabled && !state().dead) {
+        auto point=[&](auto player,int lane){
+            job.live.current[lane].add(player->getPositionX(),player->getPositionY(),tick,player->m_wasTeleported);
+        };
+        point(a,0);
+        if(dual) point(pl->m_player2,1);
+        else job.live.current[1].count=0;
+    }
     // Remember actionable takeoff ticks, even when a long fall ends far
     // outside the collision-centred sweep.
     if(!state().dead && !job.verify) {
@@ -441,6 +471,14 @@ void sampleFlight(PlayLayer* pl,int tick) {
 }
 
 bool continueRouteSearch() {
+    if(job.stagnant()>=90.) {
+        if(!job.lastProblem) {
+            job.lostSecond=job.second;
+            job.problem("No improvement in position, timing or verification",state().tick);
+        }
+        routeFailed("Stalled for 90s");
+        return true;
+    }
     auto task=job.pending;
     if(task==Job::Pending::None) return false;
     job.pending=Job::Pending::None;
@@ -476,11 +514,19 @@ void stepRoute() {
     job.simulated+=std::max(0,s.tick-job.previousTick);
     job.previousTick=s.tick;
     if(!s.completed && !s.dead && (a->m_isDead || (dual && pl->m_player2->m_isDead))) {
-        job.lostSecond=!a->m_isDead;
+        routeCollision(!a->m_isDead,0);
         s.dead=true;
         s.deathTick=s.tick;
     }
     if(!job.verify || s.completed) sampleFlight(pl,s.tick);
+    if(job.verify && s.tick>job.verifiedThrough[job.verify-1]) {
+        job.verifiedThrough[job.verify-1]=s.tick;
+        job.gained();
+    } else if(job.tolerance.active()) {
+        auto progress=4*job.tolerance.index+job.tolerance.variant;
+        auto& best=job.timingBest[job.second];
+        if(progress>best) {best=progress;job.gained();}
+    }
     job.maxTick=std::max(job.maxTick,s.tick);
     // A zero-speed portal or loop can keep producing physics ticks forever.
     if(!s.completed && !s.dead && s.tick-job.lastMotion>=240) {
@@ -495,6 +541,7 @@ void stepRoute() {
     if(!job.tolerance.active() && !job.verify && (s.tick>=job.maxTick || s.tick%24==0 || s.completed || s.dead)) {
         float fraction=std::clamp(pl->getCurrentPercent()/100.f,0.f,.99f);
         if(fraction>job.best) {
+            if(!job.trend.started || fraction>=job.trend.best+.0001) job.gained();
             job.best=fraction;
             job.trend.observe(std::chrono::duration<double>(Clock::now()-job.start).count(),job.best);
         }
@@ -725,6 +772,9 @@ std::string routeStatus() {
     auto spent=static_cast<long long>(elapsed);
     auto clock=fmt::format("{}:{:02d}",spent/60,spent%60);
     auto& t=job.tolerance;
+    if((t.active() || job.verify) && job.stagnant()>=12.)
+        return fmt::format("{} - No progress at tick {}   {}\nTry {}   -   F6 cancels",
+            job.verify?"Verification":"Timing",state().tick,clock,job.trials);
     if(t.active()) {
         auto count=job.timingDone();
         auto total=job.timingTotal();
@@ -749,7 +799,7 @@ std::string routeStatus() {
             done>0 && seconds>=.5?eta(seconds*(2.-done)/done):"Calculating");
     }
     double remaining=job.trend.estimate(elapsed);
-    auto label=job.trend.stalled(elapsed) ?
+    auto label=job.recovering ? std::string("No progress - retrying from start") : job.trend.stalled(elapsed) ?
         fmt::format("No progress - tick {} ({})",job.lastProblem?job.lastProblem:job.maxTick,
             job.problemP2?"P2":"P1") : remaining>=5. ? "Search "+eta(remaining) : std::string("Calculating");
     return fmt::format("Best {:.2f}%   Try {}   {}\n{}   -   F6 cancels",

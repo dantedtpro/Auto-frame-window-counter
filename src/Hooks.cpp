@@ -36,7 +36,7 @@ class $modify(GJBaseGameLayer) {
             auto start = std::chrono::steady_clock::now();
             bool analyzing = afw::state().mode == afw::Mode::Analyze;
             bool routing=analyzing && afw::state().phase==afw::routePhase;
-            if(routing) budget=std::min(budget,std::chrono::milliseconds(24));
+            if(routing) budget=std::min(budget,std::chrono::milliseconds(14));
             do {
                 if(routing && afw::continueRouteSearch()) continue;
                 if (analyzing && afw::state().cache.hit) {
@@ -155,8 +155,11 @@ class $modify(PlayLayer) {
 
     void resetLevel() {
         auto& session=afw::state();
-        if (session.mode==afw::Mode::Play && !session.resetting)
-            return afw::stopBusy(nullptr); // stopBusy performs one guarded reset
+        if (session.mode==afw::Mode::Play && !session.resetting) {
+            if(session.projection && session.introLeft>0) return;
+            if(afw::beginReplayGaps()) return;
+            return afw::stopBusy(nullptr);
+        }
 
         if (session.mode==afw::Mode::Analyze && !session.resetting && session.phase==afw::routePhase) {
             markDeath();
@@ -164,12 +167,16 @@ class $modify(PlayLayer) {
         }
         afw::closeAttempt(false);
         afw::startAttempt();
+        bool previous=session.checkpointIO;
+        session.checkpointIO=true;
         PlayLayer::resetLevel();
+        session.checkpointIO=previous;
     }
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
         if (afw::busy() && (!object || object != m_anticheatSpike)) {
             auto& s = afw::state();
+            if(s.resetting || s.introLeft>0) return;
             if (!s.dead) {
                 if(s.mode==afw::Mode::Analyze && s.phase==afw::routePhase)
                     afw::routeCollision(player && player==m_player2,object?object->m_objectID:0);
@@ -191,7 +198,7 @@ class $modify(PlayLayer) {
     // or letting its callback finish an unrelated attempt after a reset.
     void playEndAnimationToPos(CCPoint position) {
         auto& s=afw::state();
-        if (s.mode==afw::Mode::Analyze && !s.resetting) {
+        if (afw::busy() && !s.resetting) {
             s.completed=true;
             return;
         }
@@ -199,7 +206,11 @@ class $modify(PlayLayer) {
     }
 
     void levelComplete() {
-        if (afw::busy()) { afw::state().completed = true; return; }
+        if (afw::busy()) {
+            auto& s=afw::state();
+            if(!s.resetting && s.introLeft<=0) s.completed=true;
+            return;
+        }
         afw::deathReport(false); // solo suma a las estadisticas
         afw::closeAttempt(true);
         afw::state().dead = true;
@@ -208,32 +219,52 @@ class $modify(PlayLayer) {
     }
 
     void loadFromCheckpoint(CheckpointObject* object) {
+        auto& s=afw::state();
+        bool previous=s.checkpointIO;
+        s.checkpointIO=true;
         PlayLayer::loadFromCheckpoint(object);
-        auto& s = afw::state();
-        if (s.resetting) s.loadedCheckpoint = object;
-        auto it = s.checkpoints.find(object);
-        if (it != s.checkpoints.end()) s.tick = s.from = it->second; // el timing sigue alineado en practica
-        if (afw::busy()) return;
-        // el run sigue desde los clicks que habia al poner el checkpoint
-        auto saved = s.practice.find(object);
-        s.cur = {};
-        s.partial = saved == s.practice.end() || !Mod::get()->getSettingValue<bool>("record-practice");
-        if (!s.partial) {
-            s.cur.inputs = saved->second.inputs;
-            s.cur.stitched = true;
-            for (auto const& in : s.cur.inputs)
-                if (in.button >= 1 && in.button <= 3) s.held[in.p1 ? 0 : 1][in.button] = in.down;
+        s.checkpointIO=previous;
+        if(afw::busy()) {
+            if(s.resetting && s.phase!=afw::routePhase) s.loadedCheckpoint=object;
+            return;
+        }
+        if(!m_isPracticeMode) return;
+        auto saved=s.practice.find(object);
+        s.cur={};
+        s.accum=s.fullStep=0;
+        s.restoredAt=-1;
+        s.restoredInputs=0;
+        for(auto& lane:s.held) for(auto& key:lane) key=false;
+        auto tick=s.checkpoints.find(object);
+        if(tick!=s.checkpoints.end()) s.tick=s.from=tick->second;
+        s.partial=saved==s.practice.end() || !Mod::get()->getSettingValue<bool>("record-practice");
+        if(!s.partial) {
+            s.tick=s.from=s.restoredAt=saved->second.tick;
+            s.cur.inputs=saved->second.inputs;
+            s.restoredInputs=s.cur.inputs.size();
+            s.cur.stitched=true;
+            for(auto const& in:s.cur.inputs)
+                if(in.button>=1 && in.button<=3) s.held[in.p1?0:1][in.button]=in.down;
         }
     }
 
     void storeCheckpoint(CheckpointObject* checkpoint) {
-        auto& s = afw::state();
-        s.checkpoints[checkpoint] = s.tick;
-        if (!afw::busy()) {
-            if (s.partial) s.practice.erase(checkpoint);
-            else s.practice[checkpoint] = {s.tick, s.cur.inputs};
-        }
+        auto& s=afw::state();
+        bool previous=s.checkpointIO;
+        s.checkpointIO=true;
         PlayLayer::storeCheckpoint(checkpoint);
+        s.checkpointIO=previous;
+        if(!checkpoint || afw::busy() || !m_isPracticeMode) return;
+        s.checkpoints[checkpoint]=s.tick;
+        if(s.partial || !Mod::get()->getSettingValue<bool>("record-practice")) s.practice.erase(checkpoint);
+        else s.practice[checkpoint]={s.tick,s.cur.inputs};
+        // Never retain old input vectors for removed practice checkpoints.
+        if(m_checkpointArray && s.checkpoints.size()>m_checkpointArray->count()+8) {
+            std::set<CheckpointObject*> live{checkpoint};
+            for(auto cp:CCArrayExt<CheckpointObject*>(m_checkpointArray)) live.insert(cp);
+            std::erase_if(s.checkpoints,[&](auto const& item){return !live.contains(item.first);});
+            std::erase_if(s.practice,[&](auto const& item){return !live.contains(item.first);});
+        }
     }
 
     // analizando no se dibuja el nivel: se saltea ese trabajo
@@ -244,7 +275,8 @@ class $modify(PlayLayer) {
     }
 
     void updateProgressbar() {
-        if (afw::state().mode != afw::Mode::Analyze) PlayLayer::updateProgressbar();
+        auto& s=afw::state();
+        if (s.mode != afw::Mode::Analyze || s.phase==afw::routePhase) PlayLayer::updateProgressbar();
     }
 
     void startMusic() {

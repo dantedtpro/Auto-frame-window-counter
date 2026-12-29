@@ -15,6 +15,42 @@ using Events=std::vector<int>; // alternating jump edges, in 240 Hz ticks
 using Clock=std::chrono::steady_clock;
 constexpr int minEdge=12, minPress=32;
 
+// Observational only. No GD pointers, allocations or replay decisions.
+struct Live {
+    struct Point {float x=0,y=0;int tick=0;bool cut=false;};
+    struct Trail {
+        std::array<Point,96> samples{};
+        int first=0,count=0;
+        Point const& at(int i) const {return samples[(first+i)%int(samples.size())];}
+        void add(float x,float y,int tick,bool warp) {
+            if(!std::isfinite(x) || !std::isfinite(y)) return;
+            if(count) {
+                auto& prev=samples[(first+count-1)%int(samples.size())];
+                if(tick==prev.tick) {prev.cut|=warp;return;}
+                if(!warp && tick>prev.tick && tick-prev.tick<3) return;
+                warp|=tick<prev.tick || tick-prev.tick>4 || std::abs(x-prev.x)>40 || std::abs(y-prev.y)>40;
+            }
+            if(count==int(samples.size())) {first=(first+1)%int(samples.size());--count;}
+            samples[(first+count++)%int(samples.size())]={x,y,tick,warp};
+        }
+    };
+    bool enabled=false,second=false,impact=false;
+    int attempt=0,failedAt=-1,object=0;
+    Trail current[2],failed;
+    Point contact;
+    void begin(int n) {
+        attempt=n;
+        for(auto& path:current) path.first=path.count=0;
+    }
+    void collision(bool p2,int id,int tick,float x,float y) {
+        if(!enabled) return;
+        second=p2;object=id;failedAt=tick;
+        failed=current[p2];
+        impact=std::isfinite(x) && std::isfinite(y);
+        contact={x,y,tick,false};
+    }
+};
+
 inline bool human(Events const& e) {
     if(e.size()>20000) return false;
     // Reject a repeating two-click cycle with alternating intervals too.

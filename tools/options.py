@@ -28,6 +28,7 @@ SECTIONS=[
  B("checkpoints","Verified checkpoints",True,"Play mode only. Starts each attempt from a checkpoint just before the click, checking that it repeats exactly. Far faster on long levels."),
  B("rejoin","Skip repeated gameplay",True,"Stops a trial after 12 consecutive physics ticks match the reference positions, vertical speeds and gravity after the changed input. Much faster."),
  B("reuse-previous","Reuse previous analysis",True,"Test previously measured edges first. Interior timings still require individual checks."),
+ B("pathfinder-live","Pathfinder Live",True,"Watch current and failed paths, player tracks and the last collision during search. Overrides Hide level for Pathfinder only."),
  B("hide-level","Hide level while analyzing",True,"Stops drawing the level during analysis, which makes it faster."),
  I("speed-ms","Analysis budget (ms)",150,5,500,25,"Time to simulate trials before refreshing the screen. A larger value can speed up analysis but delays screen updates and cancellation. Accuracy stays the same."),
  B("done-sound","Sound when finished",True,"Plays a sound when an analysis ends.")]),
@@ -54,7 +55,7 @@ SECTIONS=[
  S("precision-shows","Bottom number","Level shows the precision of the whole level. Running shows the precision of the clicks passed so far.","Level",["Level","Running"])]),
 ("Replay and sound",[
  B("auto-replay","Replay when finished",True,"When an analysis ends in play mode, the run is replayed right away with its frame windows."),
- B("projections-in-replay","Frame Gaps in replay",True,"Play the hitbox map after a completed replay or recording."),
+ B("projections-in-replay","Frame Gaps in replay",True,"Show the matching map when a replay finishes or is stopped. Press Replay again to close the map."),
  B("projection-background","Dim map background",False,"Lightly dim the background behind Frame Gaps. Level decoration stays visible."),
  B("markers","Replay and editor rings",True,"Show window numbers at the click positions during replays and in the editor with Windows on. Hidden during normal attempts and Frame Gaps."),
  B("rings-after-pass","Reveal rings on click",True,"On reveals each ring when the replay reaches that click. Off shows all rings from the start."),
@@ -88,7 +89,7 @@ KEYS=[("key-analyze","Analyze / cancel","F6","gameplay","Starts or cancels the a
  ("key-recalc","Recalculate outdated","F9","editor","Measures again the clicks affected by your edits."),
  ("key-video","Record video / cancel","F10","gameplay","Records the replay to MP4. Needs ffmpeg.exe.")]
 m=json.load(open('mod.json'))
-m['version']='v1.36.1'
+m['version']='v1.38.0'
 m['description']="Measures frame windows by replaying your run or a macro. For practice and analysis only."
 st={}
 for n,(sec,opts) in enumerate(SECTIONS):

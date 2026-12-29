@@ -30,6 +30,7 @@ struct Input {
     float x2 = 0, y2 = 0;     // segundo jugador en dual
     int mode = 0;             // 0 cubo, 1 ship, 2 ball, 3 ufo, 4 wave, 5 robot, 6 spider, 7 swing
     bool sharedDual=false;
+    bool practiceSeam=false;
 };
 
 struct Run {
@@ -57,7 +58,7 @@ struct Result {
     bool fine = false;        // medido con decimales
     int mode = 0;         // lo clickeaste en este intento
     bool sharedDual=false;
-    bool valid() const { return tag != "desync" && tag != "?"; }
+    bool valid() const { return tag != "desync" && tag != "?" && tag != "skip"; }
     std::string classification() const {
         if (stale) return "Outdated";
         if (!down) return "Release";
@@ -140,6 +141,9 @@ struct State {
     float zoom = 1;
     std::map<size_t, std::string> notes; // nota pendiente por tiempo del click
     std::vector<Input> targets; // solo estos clicks (al editar)
+    bool checkpointIO=false;
+    int restoredAt=-1;
+    size_t restoredInputs=0;
     bool held[2][4] = {};        // botones apretados en el intento
     bool out = false;            // el ultimo click quedo fuera de su ventana
     bool showInEditor = false;   // ventanas visibles en el editor (se apaga al salir)
@@ -225,6 +229,7 @@ void inject(GJBaseGameLayer* layer);
 void selectPrecision(std::string const& name);
 void toggleAnalysis();
 void togglePlayback();
+bool beginReplayGaps();
 void stopBusy(char const* msg);
 void stepBusy(GJBaseGameLayer* layer);
 GJBaseGameLayer* activeLayer();
@@ -245,6 +250,8 @@ constexpr int routePhase=11;
 void pathfinder();
 void clearRoute();
 void startRouteSearch(PlayLayer* pl);
+namespace route { struct Live; }
+route::Live const& routeView();
 void routeCollision(bool second,int objectID);
 void sampleFlight(PlayLayer*,int);
 bool continueRouteSearch();
