@@ -22,10 +22,11 @@ namespace afw {
 '''+cut(h,'struct Input','// Geode 6')+cut(h,'enum class Mode','State& state();')+'''
 State st;
 State& state(){return st;}
+bool fastSetting=false, deepSetting=false;
 struct Mod {
  static Mod* get(){static Mod m;return &m;}
  template<class T> T getSettingValue(std::string key){
- if constexpr(std::is_same_v<T,std::string>) return key=="precision"?"Max":"Off";
+ if constexpr(std::is_same_v<T,std::string>) return key=="precision"?(deepSetting?"Deep":fastSetting?"Fast":"Max"):"Off";
  else return key=="find-extra" || key=="weird-patterns" || key=="until-next" ? 1 : key=="margin-frames"?15:key=="survive-frames"?120:key=="cbf-up-to"?2:0;
  }
 };
@@ -45,7 +46,7 @@ namespace tc {struct PlayerState{
     void applyTo(PlayerObject*){}
 };}
 struct PlayLayer {
-    struct Objects {void addObject(CheckpointObject*){} void removeAllObjects(){}} objs,*m_checkpointArray=&objs;
+    struct Objects {void addObject(CheckpointObject*){} void removeObject(CheckpointObject*){} int count(){return 0;}} objs,*m_checkpointArray=&objs;
     struct Game {bool m_isDualMode=false;} m_gameState;
     PlayerObject p1,p2,*m_player1=&p1,*m_player2=&p2;
     static PlayLayer* get(){static PlayLayer play; return &play;}
@@ -77,15 +78,20 @@ int main(int argc,char**){
  f.checkpoints=true;
  long long ticks=0;
  int local=0;
- bool optimize=argc==1;
+ bool optimize=argc!=2;
+ s.libraryRun=argc==3;
+ s.forceMax=fastSetting=s.libraryRun;
  bool retried=false;
  for(int i=0;i<450;++i) {
+  if(s.libraryRun) s.prior.push_back({100.+80*i,1,true,true,9,""});
   s.macro.inputs.push_back({100.+80*i,1,true,true});
   s.macro.inputs.push_back({108.+80*i,1,true,false});
  }
  s.macro.end=36300;
  assert(prepare());
- s.phase=5;
+ assert(s.search->mode==Precision::Max);
+ s.phase=s.libraryRun?6:5;
+ s.alignReference=s.libraryRun;
  launch();
  int hits=0, shortened=0; int paths=0, notes=0, skips=0, holds=0;
  while(s.mode==Mode::Analyze){
@@ -105,7 +111,7 @@ int main(int argc,char**){
     retried=true;
   }
   assert(s.tick<s.trialEnd);
-  while(s.tick<s.trialEnd) {
+  while(s.tick<s.trialEnd && !(s.phase==0 && s.converged)) {
     ++s.tick;
     ++ticks;
     fastTick();
@@ -176,6 +182,53 @@ int main(int argc,char**){
  launch();
  assert(s.queue.size()==2 && !s.queue.back().down && s.queue.back().time==6.);
  assert(s.macro.inputs.size()==1);
+ if(fastSetting) {
+    s.macro.inputs={{40.,1,true,true}};
+    makeSearch(0);
+    assert(s.search->mode==Precision::Fast);
+    fastSetting=false;
+ }
+ // 100 seconds of released input. Count only the repeated pre-tap
+ // work removed by rolling snapshots and inject a bad restore.
+ s=State{};
+ fastClear();
+ f.checkpoints=true;
+ s.mode=Mode::Analyze;
+ s.phase=5;
+ s.macro.end=24100;
+ s.macro.inputs={{24000.,1,true,true},{24008.,1,true,false}};
+ assert(prepare()); s.phase=5;
+ s.referenceThrough=24100;
+ for(s.tick=1;s.tick<=24100;++s.tick) fastTick();
+ s.phase=7;
+ s.probes=plan::probes(s.macro.inputs,24100);
+ long long before=0,after=0;
+ bool recovered=false;
+ for(s.probeAt=0;s.probeAt<s.probes.size();++s.probeAt) {
+    auto tap=s.probes[s.probeAt].press;
+    launch();
+    if(!recovered && f.probeReplay) {
+        ++s.tick;
+        activeLayer()->m_player1->m_jumpBuffered=true;
+        fastTick();
+        activeLayer()->m_player1->m_jumpBuffered=false;
+        assert(s.retryRoute);
+        stepBusy(nullptr);
+        assert(!s.tick && !s.retryRoute && !f.probeReplay);
+        recovered=true;
+    }
+    before+=tap;
+    after+=tap-s.tick;
+    while(s.tick<tap) {
+        ++s.tick;
+        fastTick();
+        while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick) ++s.next;
+        if(s.tick%4==0)fastStep();
+    }
+    assert(!s.retryRoute);
+ }
+ assert(recovered && after<before/5);
+ std::cout<<"Pre-tap ticks "<<before<<" -> "<<after<<std::endl;
  // Simultaneous P2, P1 and release must not share an editor target.
  s=State{};
  s.macro.end=500;
@@ -192,6 +245,66 @@ int main(int argc,char**){
  s.div=1;
  makeSearch(1);
  assert(s.search->lo==-1 && s.search->hi==1);
+ // Deep uses the next press on this channel even when P2 presses
+ // at the original tick. Test custom margins and short fixed horizons.
+ s=State{};
+ deepSetting=true;
+ s.macro.end=1000;
+ s.macro.inputs={{100.,1,true,true},{100.,1,false,true},{110.,1,true,false},{125.,1,true,true}};
+ s.macro.inputs[0].fly=true;
+ assert(prepare() && s.search->mode==Precision::Deep);
+ s.timingSettings=s.untilNext=true;
+ s.marginFrames=4;
+ assert(deadline()==129);
+ s.marginFrames=7;
+ assert(deadline()==132);
+ s.untilNext=false;s.surviveFrames=1;s.search->offset=8;
+ assert(deadline()==109);
+ s.untilNext=true;
+ s.macro.inputs={{100.,1,true,true},{109.,1,true,false},{113.,1,true,true},{120.,1,true,false}};
+ s.macro.inputs[1].hold=true;
+ makeSearch(0);
+ s.search->offset=10;
+ launch();
+ assert(s.invalidTiming && s.cache.hit);
+ s.phase=2;s.follow=2;s.cands={-4};s.counts.clear();
+ s.macro.inputs[1].hold=false;
+ makeSearch(2);
+ assert(s.search->lo==-7 && s.search->allowOffCenter);
+ s.phase=0;
+ s.forceMax=true;
+ makeSearch(0);
+ assert(s.search->mode==Precision::Max);
+ // End-to-end Deep pass. A distant island must survive both coarse
+ // and fractional searches despite four consecutive failures.
+ s=State{};
+ fastClear();
+ s.mode=Mode::Analyze;
+ s.macro.end=700;
+ s.macro.inputs={{100.,1,true,true},{140.,1,true,false},{220.,1,true,true},{260.,1,true,false}};
+ s.baseDiv=4;
+ assert(prepare());
+ s.phase=5;
+ launch();
+ int deepTrials=0;
+ while(s.mode==Mode::Analyze) {
+    assert(++deepTrials<5000);
+    if(!s.cache.hit) {
+        s.tick=s.trialEnd;
+        if(s.phase==0 || s.phase==2) {
+            int off=s.search->offset;
+            if(off && (off<5*s.div || 2*off>11*s.div)) {
+                s.dead=true;
+                s.deathTick=s.tick-1;
+            }
+        }
+    }
+    stepBusy(nullptr);
+ }
+ assert(s.results.size()==2);
+ for(auto const& r:s.results)assert(r.fine && r.window==1. && r.tag=="*");
+ puts("Deep fractional split-window replay passed");
+ deepSetting=false;
  // Seven nearby presses show the same anomaly. Every affected input
  // must retain its own note and the repeats must never be cache hits.
  s=State{};
@@ -235,3 +348,4 @@ with tempfile.TemporaryDirectory() as d:
     subprocess.run(['g++','-std=c++23','-O2','-D_GLIBCXX_ASSERTIONS','-Isrc',test,'-o',exe],check=True)
     subprocess.run([exe,'without-reuse'],check=True)
     subprocess.run([exe],check=True)
+    subprocess.run([exe,"library","max"],check=True)

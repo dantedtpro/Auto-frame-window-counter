@@ -79,6 +79,14 @@ void clip(Band b, Box const* players, int count, Emit const& emit) {
     }
 }
 struct Span { int x; float low, high; int safe; };
+inline bool validSpan(Span const& r) {
+    return r.x>-11000000 && r.x<11000000 && r.safe>=0 && r.safe<=3 &&
+        std::isfinite(r.low) && std::isfinite(r.high) && r.high>r.low;
+}
+inline bool validSample(Range const& r) {
+    return (r.low==1e30f && r.high==-1e30f) ||
+        (std::isfinite(r.low) && std::isfinite(r.high) && r.low<=r.high);
+}
 
 // Keep disjoint routes separate. Each column samples the middle of one world unit.
 struct Column {

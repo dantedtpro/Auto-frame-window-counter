@@ -3,15 +3,30 @@ from pathlib import Path
 import tempfile,subprocess
 h=Path("src/Session.hpp").read_text()
 source=Path("src/Route.cpp").read_text().split("namespace afw {",1)[1]
+codec=Path('src/Session.cpp').read_text()
+encode=codec[codec.index("matjson::Value runJson"):codec.index("void save(GJGameLevel* level, Run const& run)")]
+decode=codec[codec.index("Run parseRun(matjson::Value root)"):codec.index("std::string overlayText()")]
+library=Path('src/Library.cpp').read_text()
+library=library[library.index("bool useAnalysis"):library.rindex("} // namespace afw")]
+library=library.replace('.isObject()', '.is_object()').replace('.isArray()', '.is_array()').replace('.isNumber()', '.is_number()').replace('.isBool()', '.is_boolean()')
+library=library.replace('r["t"].asDouble().unwrapOr(-1.)','r.value("t",-1.)')
+import re
+decode=re.sub(r'([a-z]+)\["(\w+)"\]\.as\w+\(\)\.unwrapOr\(([^)]+)\)',r'\1.value("\2",\3)',decode)
+decode=decode.replace('value("t",0)','value("t",0.)')
 cpp='''#include <bits/stdc++.h>
+#include <nlohmann/json.hpp>
 #include "Pathfinder.hpp"
+#include "Framegaps.hpp"
 namespace afw {
 '''+h[h.index("struct Input"):h.index("struct Result")]+'''
 struct Result {double time,early,late;bool p1,down,stale;std::string tag;bool valid()const{return true;}};
 struct CheckpointObject;
 struct State {
  CheckpointObject* loadedCheckpoint=nullptr;
- Run last,analyzed;
+ Run last,analyzed,cur;
+ bool temporary=false,wantTemporary=false;
+ uint64_t gapKey=99,savedHash=100;
+ std::filesystem::path latestRoute;
  std::vector<Input> queue;
  std::vector<Result> results;
  bool resetting=false,dead=false,completed=false;
@@ -22,7 +37,7 @@ State& state(){return s;}
 struct CheckpointObject{};
 template<class T> using Ref=T*;
 struct Player {
- bool m_wasTeleported=false,m_isOnSlope=false,m_wasOnSlope=false,m_isDashing=false;
+ bool m_isDead=false,m_wasTeleported=false,m_isOnSlope=false,m_wasOnSlope=false,m_isDashing=false;
  bool m_isRobot=false,m_isSpider=false,m_isBall=false,m_isBird=false,m_isUpsideDown=false;
  double m_yVelocity=0;float getPositionX(){return 1;}
  bool m_isOnGround=false,m_isShip=false,m_isDart=false,m_isSwing=false;float getPositionY(){return 3;}};
@@ -58,19 +73,32 @@ void restart(){
  }
  s.tick=0;s.next=0;s.dead=s.completed=false;++resets;}
 namespace fmt {template<class...Args>std::string format(const char*,Args...){return "test.afw.json";}}
-namespace matjson {constexpr int NO_INDENTATION=0;}
-struct Json {std::string dump(int){return "native";}};
+namespace matjson {constexpr int NO_INDENTATION=-1;using Value=nlohmann::json;}
 int written=0;
-Json runJson(const Run& r){assert(r.completed && r.imported && !r.inputs.empty());++written;return {};}
+'''+encode.replace("list.push(","list.push_back(")+decode+'''
 std::filesystem::path saveDir(){return ".";}
 std::string utf(std::filesystem::path p){return p.string();}
 namespace utils::file {struct Status {bool isOk(){return true;}};
-Status writeString(std::string p,std::string str){std::ofstream(p)<<str;return {};}}
-'''+source+'''
+struct Data {matjson::Value j; explicit operator bool(){return !j.empty();} matjson::Value unwrap(){return j;}};
+Data readJson(std::string p){std::ifstream in(p);matjson::Value j;in>>j;return {j};}
+Status writeString(std::string p,std::string str){++written;std::ofstream(p)<<str;return {};}}
+namespace fs=std::filesystem;
+PlayLayer* activeLayer(){return PlayLayer::get();}
+bool busy(){return false;}
+void projClear(){s.gapKey=0;}
+void parseResults(matjson::Value root){s.results.resize(root["results"].size());}
+void saveResults(PlayLayer::Level*){}
+void save(PlayLayer::Level*,Run const&){}
+'''+library+source+''' 
 int main(){
  using namespace afw;
  auto pl=PlayLayer::get();
  startRouteSearch(pl);
+ for(int i=0;i<256;++i)stepRoute();
+ assert(job.trials==2 && !job.checkpoints && result.empty());
+ for(int i=0;i<256;++i)stepRoute();
+ assert(result.starts_with("Physics stopped"));
+ result.clear();startRouteSearch(pl);
  int full=0;
  for(int i=0;result.empty() && i<5000;++i){
     s.tick+=4;
@@ -85,7 +113,9 @@ int main(){
  }
  assert(!pl->checkpoints.stored && directLoads>0 && loaded==directLoads);
  assert(full==2 && loaded>0 && written==1 && result.starts_with("Verified"));
- assert(std::filesystem::exists("importar/test.afw.json"));
+ assert(s.latestRoute=="./importar/test.afw.json" && std::filesystem::exists(s.latestRoute));
+ auto back=parseRun(utils::file::readJson(s.latestRoute.string()).unwrap());
+ assert(back.completed && back.end==500 && back.inputs.size()==s.queue.size());
  result.clear();
  startRouteSearch(pl);job.start-=std::chrono::minutes(15);s.tick=4;stepRoute();
  assert(result.empty() && written==1);
@@ -275,6 +305,21 @@ int main(){
     assert(centered);
  }
  puts("Verified export, checkpoint, no timeout and inconsistent finish passed");
+ auto original=s.latestRoute;
+ auto native=utils::file::readJson(original.string()).unwrap();
+ matjson::Value report;
+ report["results"]={{{"t",100.},{"w",5.}}};
+ report["macro"]=native;
+ std::ofstream("legacy.json")<<report;
+ assert(useAnalysis("legacy.json") && !s.last.inputs.empty() && s.results.size()==1 && !s.gapKey);
+ auto id=gaps::identity(s.last);
+ report.erase("macro");report["sourceRun"]=native;
+ std::ofstream("source.json")<<report;
+ assert(useAnalysis("source.json") && id==gaps::identity(s.analyzed));
+ report["sourceRun"]["inputs"][0].erase("t");
+ std::ofstream("broken.json")<<report;
+ assert(!useAnalysis("broken.json") && gaps::identity(s.last)==id && s.results.size()==1);
+ puts("Analysis load, source fallback and malformed file preservation passed");
 }
 '''
 with tempfile.TemporaryDirectory() as d:

@@ -105,11 +105,22 @@ void scanMacros(geode::Function<void(std::vector<FoundMacro>)> done) {
     auto extra = Mod::get()->getSettingValue<std::string>("macro-folder");
     if (!extra.empty()) roots.insert(roots.begin(), {fs::path(std::u8string(extra.begin(), extra.end())), 4});
 
-    std::thread([roots = std::move(roots), done = std::move(done)]() mutable {
+    auto latest=state().latestRoute;
+    std::thread([roots = std::move(roots), done = std::move(done),latest]() mutable {
         std::vector<FoundMacro> found;
+        // A full custom folder can consume the 400-file scan budget.
+        // Always include the last verified export, even in that case.
+        std::error_code ec;
+        if(!latest.empty() && fs::is_regular_file(latest,ec)) {
+            auto time=fs::last_write_time(latest,ec);
+            auto size=fs::file_size(latest,ec);
+            if(!ec) found.push_back({latest,utf(latest.filename()),utf(latest.parent_path().filename()),
+                time,size,sourceOf(latest),typeOf(latest),createdOn(latest)});
+        }
         for (auto const& [root, depth] : roots)
             scan(root, depth, found, std::chrono::steady_clock::now() + std::chrono::milliseconds(1500));
-        std::sort(found.begin(), found.end(), [](FoundMacro const& a, FoundMacro const& b) {
+        std::sort(found.begin(), found.end(), [&latest](FoundMacro const& a, FoundMacro const& b) {
+            if((a.path==latest)!=(b.path==latest)) return a.path==latest;
             return a.time != b.time ? a.time > b.time : a.path < b.path;
         });
         found.erase(std::unique(found.begin(), found.end(),

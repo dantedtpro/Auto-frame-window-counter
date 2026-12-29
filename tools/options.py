@@ -7,8 +7,8 @@ def F(k,label,default,lo,hi,step,help): return dict(k=k,t='float',label=label,he
 def T(k,label,help): return dict(k=k,t='text',label=label,help=help,default='')
 SECTIONS=[
 ("Window search",[
- S("precision","Search accuracy","How each window is searched. Fast jumps to the edges and assumes the window has no gaps. Normal checks every step outward from your click. Max keeps looking past a failure to find split windows, and is the slowest.","Normal",["Fast","Normal","Max"]),
- I("max-window","Max window (frames)",12,1,60,1,"Only used when the last band is open (like 10+): windows bigger than this are not shown. If the last band has an end (like 12-14), that end is the limit. Lower is faster."),
+ S("precision","Search accuracy","How each window is searched. Fast jumps to the edges and assumes the window has no gaps. Normal checks every step outward from your click. Max stops after three misses. Deep scans the full range, including disconnected windows. Selecting Deep sets a 16-frame limit, quarter ticks up to 4 frames, flight releases and a 4-tick margin. It disables early rejoin. Manual edits last until you select Deep again.","Normal",["Fast","Normal","Max","Deep"]),
+ I("max-window","Max window (frames)",12,1,60,1,"Deep always uses this search limit. Other profiles use the highest band limit unless the last band is open. Bands control which results are displayed."),
  S("release-mode","Measure releases","Which releases get a window. Ship, wave, robot is where letting go matters.","Ship, wave, robot, swing",["Off","Ship, wave, robot, swing","All"]),
  S("subframe","CBF decimals","Measures windows in fractions of a frame by splitting the physics step, like Click Between Frames. 1/8 means steps of 0.125 frames. Finer steps take longer. Experimental.","Off",["Off","1/2","1/4","1/8","1/16"]),
  F("cbf-up-to","CBF decimals up to (frames)",2,1,20,1,"With CBF decimals on, only windows of this size or smaller are measured again in fractions. Bigger windows stay in whole frames, which is much faster."),
@@ -21,8 +21,8 @@ SECTIONS=[
  B("flex-flight","Flexible ship windows",True,"In ship, wave and swing, a moved click also counts if moving its release with it (same hold time) or the next click too lets you survive."),
  B("adapt-next","Re-time next click",True,"If a moved click only dies after the next one, tries the next click one frame earlier or later, like a player would. Outside ship, wave and swing.")]),
 ("Survival rules",[
- B("until-next","Test until next press",True,"On uses the next press plus the margin below. Ship, wave and swing use one extra frame. Off uses the fixed duration below. The last input uses the fixed duration."),
- I("margin-frames","Margin after next click",15,0,240,5,"An attempt is valid if it reaches the next click and survives these extra frames. Higher is stricter: in ship and spam it can turn small drifts into fake 1-frame windows."),
+ B("until-next","Test until next press",True,"On uses the next press plus the margin below. Deep uses the next press on the same control. Other profiles use one extra tick in flight. Off uses the fixed duration below. The last input uses the fixed duration."),
+ I("margin-frames","Margin after next click",15,0,240,5,"An attempt is valid if it reaches the next click and survives these extra frames. Deep applies this margin in flight too. Long margins can attribute unrelated deaths to a click."),
  I("survive-frames","Fixed duration (frames)",120,1,2400,30,"Frames to survive after the tested input when there is no next press or Test until next press is off. 240 frames equal one second.")]),
 ("Analysis speed",[
  B("checkpoints","Verified checkpoints",True,"Play mode only. Starts each attempt from a checkpoint just before the click, checking that it repeats exactly. Far faster on long levels."),
@@ -88,7 +88,7 @@ KEYS=[("key-analyze","Analyze / cancel","F6","gameplay","Starts or cancels the a
  ("key-recalc","Recalculate outdated","F9","editor","Measures again the clicks affected by your edits."),
  ("key-video","Record video / cancel","F10","gameplay","Records the replay to MP4. Needs ffmpeg.exe.")]
 m=json.load(open('mod.json'))
-m['version']='v1.31.0'
+m['version']='v1.35.0'
 m['description']="Measures frame windows by replaying your run or a macro. For practice and analysis only."
 st={}
 for n,(sec,opts) in enumerate(SECTIONS):

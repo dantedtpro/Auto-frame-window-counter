@@ -1,5 +1,6 @@
 #include "Session.hpp"
 #include <Geode/binding/GameObject.hpp>
+#include <Geode/binding/EditorUI.hpp>
 
 using namespace geode::prelude;
 
@@ -51,7 +52,7 @@ void watchLevel() {
     auto& s = state();
     if (!editor || busy()) return;
     refreshVisuals(editor); // los numeros se ven sin estar probando
-    if (!s.showInEditor) return;
+    if (!s.showInEditor || (editor->m_editorUI && editor->m_editorUI->m_isPaused)) return;
     if (editor->m_playbackMode != PlaybackMode::Not) return;
     auto now=snapshot(editor);
     auto hash=levelHash(now);
@@ -68,6 +69,11 @@ void watchLevel() {
     if(hash==levelHash(s.objects)) return;
     auto changed=markEdits(now);
     s.objects=std::move(now);
+    if(!changed.empty()) {
+        s.mapsOutdated=true;
+        projClear();
+        saveResults(editor->m_level);
+    }
     if(!changed.empty() && Mod::get()->getSettingValue<std::string>("reactive")!="Mark")
         reanalyzeLocal(changed);
 }

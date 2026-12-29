@@ -35,7 +35,7 @@ void projTick(GJBaseGameLayer* layer) {
     if (!layer->m_player1) return;
     if (s.mode==Mode::Analyze) {
         if (s.dead) return;
-        if (s.phase!=5) {
+        if (s.phase!=5 && !s.alignReference) {
             if (s.phase!=0 && s.phase!=7 && s.phase!=1 && s.phase!=10 &&
                 !(s.phase==2 && s.centeredRoute)) return;
             if (s.quick || s.temporary || fastChecking()) return;
@@ -54,15 +54,16 @@ void projTick(GJBaseGameLayer* layer) {
     }
     if (s.mode == Mode::Record) s.mine[t % s.mine.size()] = pos.y;
     else if (s.mode != Mode::Analyze || s.dead) return;
-    else if (s.phase == 5) {
+    else if (s.phase == 5 || s.alignReference) {
         if (s.refPos.size() <= t) s.refPos.resize(t + 1, CCPoint{-1.f, 0.f});
         s.refPos[t] = pos;
         if (s.refHalf.size() <= t) s.refHalf.resize(t + 1, 15.f);
-        s.refHalf[t] = layer->m_player1->getObjectRect().size.height / 2;
+        auto box=boxOf(layer->m_player1);
+        s.refHalf[t] = box.h / 2;
         if (s.refLift.size() <= t) s.refLift.resize(t + 1, 0.f);
         s.refLift[t] = lift(layer->m_player1);
         if (s.temporary) return;
-        s.gapTrial.push_back({boxOf(layer->m_player1),s.tick,0,layer->m_player1->m_wasTeleported});
+        s.gapTrial.push_back({box,s.tick,0,layer->m_player1->m_wasTeleported});
         if (layer->m_gameState.m_isDualMode && layer->m_player2)
             s.gapTrial.push_back({boxOf(layer->m_player2),s.tick,1,layer->m_player2->m_wasTeleported});
     } else {
@@ -105,6 +106,7 @@ static std::filesystem::path projPath(GJGameLevel* level) {
 void projBuild(GJGameLevel* level) {
     auto& s = state();
     if (s.refPos.empty() || s.temporary || s.quick) return;
+    s.mapsOutdated=false;
     s.proj.assign(s.refPos.size(), {});
     for (size_t t = 0; t < s.refPos.size(); ++t) {
         if (s.refPos[t].x < 0) continue;
@@ -133,6 +135,7 @@ void projBuild(GJGameLevel* level) {
 
 void projLoad(GJGameLevel* level) {
     projClear();
+    if(state().mapsOutdated) return;
     auto res = utils::file::readBinary(utf(projPath(level)));
     if (!res) return;
     auto bytes = res.unwrap();
@@ -150,16 +153,23 @@ void projLoad(GJGameLevel* level) {
     }
     auto& spans=state().gapSpans;
     if(std::any_of(spans.begin(),spans.end(),[](gaps::Span const& r){
-        return r.x<=-11000000 || r.x>=11000000 || r.safe<0 || r.safe>3 ||
-            !std::isfinite(r.low) || !std::isfinite(r.high) || r.high<=r.low;
+        return !gaps::validSpan(r);
     })) spans.clear();
     state().proj.resize(bytes.size() / sizeof(State::Slice));
     std::memcpy(state().proj.data(), bytes.data(), state().proj.size() * sizeof(State::Slice));
+    for(auto const& r:state().proj) {
+        if(!std::isfinite(r.x) || !std::isfinite(r.min) || !std::isfinite(r.max) ||
+           !std::isfinite(r.lift) || !std::isfinite(r.half) || r.min>r.max || r.half<=0) {
+            projClear();return;
+        }
+    }
 }
 
 // si saliste del camino seguro: cuanto antes de morir y hacia donde (sirve sin importar tu patron de clicks)
 std::string corridorReport() {
     auto& s = state();
+    if(s.mapsOutdated || s.proj.empty() || !s.gapKey ||
+       s.gapKey!=gaps::identity(s.analyzed.inputs.empty()?s.last:s.analyzed)) return "";
     int out = -1;
     bool high = false;
     for (int t = s.tick; t > std::max(0, s.tick - static_cast<int>(s.mine.size()) + 1); --t) {
@@ -330,9 +340,9 @@ void drawGaps(GJBaseGameLayer* layer, CCNode* view) {
     for (auto sample:s.gapTrail) {
         auto& prev=s.lastPlayed[sample.player];
         auto& played=trails[sample.player];
-        if (!played || played->samples>=160 || sample.tick!=prev.tick+1) {
+        if (!played || played->samples>=160 || sample.teleport || sample.tick!=prev.tick+1) {
             played=Tiles::make(view,4,sample.player ? ccColor4F{.18f,.81f,1.f,1.f} : ccColor4F{.13f,.65f,.95f,1.f});
-            if(sample.tick==prev.tick+1) played->trailMap.add(prev.box,true);
+            if(!sample.teleport && sample.tick==prev.tick+1) played->trailMap.add(prev.box,true);
         }
         ++played->samples;
         played->dirty=true;
@@ -348,7 +358,7 @@ void drawGaps(GJBaseGameLayer* layer, CCNode* view) {
     }
 }
 
-std::vector<Ref<GameObject>> s_hidden; // decoracion escondida mientras se ven las proyecciones
+std::vector<std::pair<Ref<GameObject>,bool>> s_hidden; // decoracion escondida mientras se ven las proyecciones
 Ref<CCNode> s_back;
 double s_heard = -1;
 size_t counted = 0;
@@ -358,7 +368,7 @@ int totals[12]{};
 } // namespace
 
 void projHide() {
-    for (auto const& o : s_hidden) o->setVisible(false);
+    for (auto const& item : s_hidden) item.first->setVisible(false);
 }
 
 // el nivel real en modo layout: sin decoracion, con sus portales, orbes y pads de siempre
@@ -369,9 +379,10 @@ static CCNode* buildView(GJBaseGameLayer* layer) {
     std::fill_n(totals,12,0);
     for (auto o : CCArrayExt<GameObject*>(layer->m_objects)) {
         if (o->m_objectType != GameObjectType::Decoration || o->m_isHide) continue;
+        s_hidden.emplace_back(o,o->isVisible());
         o->m_isHide = true;
         o->setVisible(false);
-        s_hidden.push_back(o);
+
     }
     auto parent = layer->m_objectLayer->getParent();
     if (parent && Mod::get()->getSettingValue<bool>("projection-background")) {
@@ -395,9 +406,9 @@ void projRemove(GJBaseGameLayer* layer) {
     state().gapTrail.clear();
     state().lastPlayed[0] = state().lastPlayed[1] = {};
 
-    for (auto const& o : s_hidden) {
+    for (auto const& [o,visible] : s_hidden) {
         o->m_isHide = false;
-        o->setVisible(true);
+        o->setVisible(visible);
     }
     s_hidden.clear();
     if (s_back) s_back->removeFromParent();
@@ -426,6 +437,11 @@ void projFrame(GJBaseGameLayer* layer) {
             hud->addChild(label);
         }
         layer->m_uiLayer->addChild(hud, 1500);
+    }
+    if(counted>s.results.size() || (counted && s.results[counted-1].time>s.tick)) {
+        counted=0;
+        std::fill_n(totals,12,0);
+        s_heard=-1;
     }
     while (counted<s.results.size() && s.results[counted].time<=s.tick) {
         auto const& r=s.results[counted++];

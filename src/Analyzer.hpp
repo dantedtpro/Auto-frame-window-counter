@@ -7,7 +7,7 @@
 // Unidad: sub-pasos de 1/div de frame. 0 = input original.
 namespace afw {
 
-enum class Precision { Fast, Normal, Max };
+enum class Precision { Fast, Normal, Max, Deep };
 
 struct Search {
     int lo, hi;   // limites por los inputs vecinos (incluidos)
@@ -27,6 +27,7 @@ struct Search {
     // Old edges are hints. Never infer that untested interior points survive.
     int seed[2] = {0, 0};
     bool seeding = false;
+    bool allowOffCenter = false;
     int testedEdge = 0;
     bool edgePassed = false;
 
@@ -41,7 +42,13 @@ struct Search {
             return probe(dir);
         }
         if (survived) ok.insert(offset);
-        if (offset == 0 && ok.empty() && !started) { desync = done = true; return; }
+        if (offset == 0 && ok.empty() && !started && !allowOffCenter) { desync = done = true; return; }
+        if (mode == Precision::Deep) {
+            // The display cap never truncates either side of the scan.
+            if (!started) { started=true; startSide(); }
+            else probe(offset+dir);
+            return;
+        }
         if (count() > cap) { capped = done = true; return; }
         if (!started) {
             started = true;
@@ -94,6 +101,7 @@ private:
         if (done) return;
         if (++side > 1) {
             done = true;
+            capped = count()>cap;
             if (!ok.empty()) split = *ok.rbegin() - *ok.begin() + 1 != count();
         } else startSide();
     }

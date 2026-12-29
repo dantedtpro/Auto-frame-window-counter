@@ -29,6 +29,7 @@ struct Input {
     bool fly = false;         // ship/wave/swing: se maniobra todo el tiempo
     float x2 = 0, y2 = 0;     // segundo jugador en dual
     int mode = 0;             // 0 cubo, 1 ship, 2 ball, 3 ufo, 4 wave, 5 robot, 6 spider, 7 swing
+    bool sharedDual=false;
 };
 
 struct Run {
@@ -55,6 +56,7 @@ struct Result {
     bool hit = false;
     bool fine = false;        // medido con decimales
     int mode = 0;         // lo clickeaste en este intento
+    bool sharedDual=false;
     bool valid() const { return tag != "desync" && tag != "?"; }
     std::string classification() const {
         if (stale) return "Outdated";
@@ -97,7 +99,10 @@ struct State {
     bool injecting = false, resetting = false, dead = false, completed = false;
     int deathTick = -1;
 
+    std::optional<Input> nerfFocus;
+    bool nerfMatched=false;
     Run analyzed, optimized;
+    std::filesystem::path latestRoute;
     opt::Search optimization;
     Run cur, last, macro;     // macro = copia que se reproduce
     std::vector<Input> queue; // inputs de esta pasada
@@ -107,7 +112,9 @@ struct State {
     std::vector<Result> results;
     size_t index = 0;
     int referenceThrough=-1;
-    bool timingSettings=false, untilNext=false;
+    bool libraryRun=false, forceMax=false, alignReference=false;
+    bool requestLibrary=false, requestMax=false;
+    bool timingSettings=false, untilNext=false, invalidTiming=false;
     int surviveFrames=0, marginFrames=0;
     std::optional<Search> search;
     int div = 1;
@@ -154,6 +161,8 @@ struct State {
     std::vector<std::pair<int, float>> trial;
     std::vector<cocos2d::CCPoint> refPos;
     std::array<float, 512> mine{};                  // tus ultimas alturas
+    bool mapsOutdated=false;
+    double heard=-1;
     uint64_t gapKey=0;
     gaps::DualMap gapMap;
     std::vector<gaps::Span> gapSpans;
@@ -205,7 +214,9 @@ struct State {
     std::chrono::steady_clock::time_point started;
 };
 
+inline State* nerfSandbox=nullptr;
 State& state();
+void openSmartNerf(Result const& click, geode::Function<void()> refresh);
 void startAttempt();
 void closeAttempt(bool completed);
 void record(GJBaseGameLayer* layer, bool down, int button, bool p1);

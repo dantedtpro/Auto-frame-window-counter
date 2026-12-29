@@ -62,6 +62,8 @@ int tierOf(double window) {
 
 // hasta donde se mide: el final de la ultima banda, o "max window" si es abierta (10+)
 int measureLimit() {
+    if(!state().forceMax && Mod::get()->getSettingValue<std::string>("precision")=="Deep")
+        return static_cast<int>(Mod::get()->getSettingValue<int64_t>("max-window"));
     double const last = top();
     return last < 999 ? std::max(1, static_cast<int>(last + 0.001))
                       : static_cast<int>(Mod::get()->getSettingValue<int64_t>("max-window"));

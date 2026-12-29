@@ -1,10 +1,13 @@
 #include "Session.hpp"
+#include "DeepProfile.hpp"
 #include <Geode/ui/ColorPickPopup.hpp>
 #include <Geode/ui/GeodeUI.hpp>
 #include <Geode/ui/Popup.hpp>
 #include <Geode/ui/TextInput.hpp>
 #include <Geode/utils/cocos.hpp>
 #include <algorithm>
+#include <cstdlib>
+#include <ctime>
 #include <string_view>
 
 using namespace geode::prelude;
@@ -297,10 +300,10 @@ class MenuPopup : public Popup {
         constexpr size_t ROWS = 6;
         size_t pages = (list.size() + ROWS - 1) / ROWS;
         m_clickPage = std::min(m_clickPage, pages - 1);
-        label("Route = path changes    Keep = hold prior    Hold = tap fails    Length = tap changes path", {CX, 242.f}, 0.3f, {245,235,215});
+        label(inEditor()?"Select Nerf beside a press to set its target window":"Route = path changes    Keep = hold prior    Hold = tap fails    Length = tap changes path", {CX, 242.f}, 0.3f, {245,235,215});
         float const x[] = {140.f, 190.f, 245.f, 300.f, 345.f, 405.f};
         char const* head[] = {"At", "Input", "Window", "Early", "Late", "Check"};
-        for (int c = 0; c < 6; ++c) label(head[c], {x[c], 222.f}, 0.32f, {255,225,125}, 50.f);
+        for (int c = 0; c < 6; ++c) label(inEditor() && c==5?"Smart Nerf":head[c], {x[c], 222.f}, 0.32f, {255,225,125}, 50.f);
         for (size_t row = 0; row < ROWS; ++row) {
             size_t i = m_clickPage * ROWS + row;
             if (i >= list.size()) break;
@@ -313,12 +316,15 @@ class MenuPopup : public Popup {
             if (!r.stale && !detail.empty())
                 label(detail, {284.f, y-10.f}, .23f, {245,235,215}, 145.f);
             auto traits = r.traits();
-            if (!traits.empty()) label(traits, {400.f,y-10.f}, .25f, {155,216,195}, 82.f);
+            if (!inEditor() && !traits.empty()) label(traits, {400.f,y-10.f}, .25f, {155,216,195}, 82.f);
             std::string cells[] = {fmt::format("{:.1f}%", state().end > 0 ? r.time * 100.0 / state().end : 0.0),
-                std::string(r.down ? "press" : "release") + (r.p1 ? "" : " P2"),
+                std::string(r.button==2?"Left ":r.button==3?"Right ":"") + (r.down?"press":"release") + (r.p1?"":" P2"),
                 (r.fine ? fmt::format("{:.2f}", r.window) : fmt::format("{:.3g}", r.window)) + r.tag + "f", fmt::format("{:.3g}", r.early),
                 fmt::format("{:.3g}", r.late), note};
-            for (int c = 0; c < 6; ++c) label(cells[c], {x[c], y}, 0.3f, color, c == 5 ? 70.f : 48.f);
+            if(inEditor() && r.stale) label("Outdated",{400.f,y},.27f,{230,183,120},60.f);
+            else if(inEditor() && r.down)
+                button(m_menu,"Nerf",{400.f,y},49.f,[this,r]{openSmartNerf(r,[self=Ref(this)]{self->later();});});
+            for (int c = 0; c < (inEditor()?5:6); ++c) label(cells[c], {x[c], y}, 0.3f, color, c == 5 ? 70.f : 48.f);
         }
         button(m_menu, "<", {130.f, 30.f}, 26.f, [this] { if (m_clickPage) --m_clickPage; later(); });
         label(fmt::format("{}/{}", m_clickPage + 1, pages), {170.f, 30.f}, 0.32f, {255,255,255}, 40.f);
@@ -418,19 +424,51 @@ class MenuPopup : public Popup {
     void analyses() {
         auto list = listAnalyses();
         if (list.empty()) return (void) label("Finished analyses show up here", {CX, 135.f}, 0.45f);
-        constexpr size_t ROWS = 7;
+        constexpr size_t ROWS = 5;
         size_t pages = (list.size() + ROWS - 1) / ROWS;
         m_analysisPage = std::min(m_analysisPage, pages - 1);
-        label("Load one into this level (or a copy of it)", {CX, 240.f}, 0.33f, {245,235,215});
-        for (size_t row = 0; row < ROWS && m_analysisPage * ROWS + row < list.size(); ++row) {
-            auto path = list[m_analysisPage * ROWS + row];
-            auto name = utf(path.stem());
-            if (auto cut = name.rfind(' '); cut != std::string::npos) name.resize(cut); // sin la marca de tiempo
-            float y = 214.f - row * 25.f;
-            label(fmt::format("{}. {}", m_analysisPage * ROWS + row + 1, name), {122.f, y}, 0.4f, {255,255,255}, 250.f, 0.f);
-            button(m_menu, "Load", {415.f, y}, 48.f, [path] {
-                Notification::create(useAnalysis(path) ? "Analysis loaded" : "Could not load it", NotificationIcon::Info)->show();
-            });
+        auto mode=Mod::get()->getSettingValue<std::string>("precision");
+        label("Saved analyses", {122.f,238.f},.43f,{255,219,130},150.f,0.f);
+        label("Reanalyze with", {373.f,238.f},.35f,{255,219,130},134.f);
+        label(inEditor() ? "For Frame Gaps, reanalyze in play mode" :
+            "Reanalyzing rebuilds Frame Gaps and saves a new copy", {CX,53.f},.28f,{245,235,215});
+        for (size_t row=0;row<ROWS && m_analysisPage*ROWS+row<list.size();++row) {
+            auto path=list[m_analysisPage*ROWS+row];
+            auto name=utf(path.stem());
+            float y=207.f-row*31.f;
+            auto cut=name.rfind(" - ");
+            if(cut==std::string::npos) cut=name.rfind(' ');
+            auto title=cut==std::string::npos?name:name.substr(0,cut);
+            auto detail=cut==std::string::npos?std::string():name.substr(cut+(name.compare(cut,3," - ")==0?3:1));
+            if(detail.size()==10 && detail.find_first_not_of("0123456789")==std::string::npos) {
+                auto time=static_cast<std::time_t>(std::strtoll(detail.c_str(),nullptr,10));
+                char stamp[32]{};
+                if(auto t=std::localtime(&time)) {
+                    std::strftime(stamp,sizeof(stamp),"%Y-%m-%d %H:%M",t);
+                    detail=stamp;
+                }
+            }
+            label(title,{122.f,y+5.f},.33f,{255,255,255},121.f,0.f);
+            label(detail,{122.f,y-6.f},.24f,{229,215,195},121.f,0.f);
+            button(m_menu,"Load",{274.f,y},43.f,[this,path] {
+                if(!useAnalysis(path)) return (void)Notification::create("Invalid analysis",NotificationIcon::Error)->show();
+                s_tab=3;
+                later();
+            },"GJ_button_02.png");
+            auto again=[this,path](bool maximum) {
+                if(auto pl=PlayLayer::get();pl && pl->m_isPracticeMode)
+                    return (void)Notification::create("Leave practice mode first",NotificationIcon::Info)->show();
+                if(!useAnalysis(path)) return (void)Notification::create("Missing or invalid macro",NotificationIcon::Error)->show();
+                state().requestLibrary=true;
+                state().requestMax=maximum;
+                run(toggleAnalysis);
+                state().requestLibrary=state().requestMax=false;
+            };
+            if(mode=="Max") button(m_menu,"Max",{373.f,y},95.f,[again]{again(true);});
+            else {
+                button(m_menu,mode,{337.f,y},62.f,[again]{again(false);});
+                button(m_menu,"Max",{411.f,y},52.f,[again]{again(true);});
+            }
         }
         button(m_menu, "<", {240.f, 28.f}, 26.f, [this] { if (m_analysisPage) --m_analysisPage; later(); });
         label(fmt::format("{}/{}", m_analysisPage + 1, pages), {CX, 28.f}, 0.32f);
@@ -553,7 +591,10 @@ class MenuPopup : public Popup {
                 button(m_menu, on ? "On" : "Off", {370.f, y}, 50.f, [this, &o] { change(o, 1); },
                     on ? "GJ_button_01.png" : "GJ_button_06.png");
             } else if (o.type == 's') {
-                button(m_menu, Mod::get()->getSettingValue<std::string>(o.key), {370.f, y}, 90.f, [this, &o] { change(o, 1); });
+                auto value=Mod::get()->getSettingValue<std::string>(o.key);
+                if(std::string_view(o.key)=="precision" && value=="Deep" && customizedDeep(Mod::get()))
+                    value="Deep (custom)";
+                button(m_menu, value, {370.f, y}, 90.f, [this, &o] { change(o, 1); });
             } else if (o.type == 't') {
                 button(m_menu, "Edit", {370.f, y}, 50.f, [] { openSettingsPopup(Mod::get()); }, "GJ_button_04.png");
             } else {

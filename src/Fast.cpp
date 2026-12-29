@@ -30,7 +30,14 @@ struct Fast {
         int tick = 0, boundary = 0;
         std::vector<Snap> prefix;
         bool replay = false;
-    } branch;
+    } branch, probe;
+    // Bounded look-ahead of snapshots for a loaded analysis. They are
+    // captured anew, never loaded from disk, and require a full check.
+    std::vector<Branch> planned;
+    size_t priorAt=0;
+    int cap=0;
+    bool probeReplay=false;
+    int probeMatched=0;
     std::vector<Snap> ref;             // estado del jugador por frame, pasada completa
     int same = 0;
     Ref<CheckpointObject> prev;        // si el nuevo no repite igual, se vuelve a este
@@ -38,7 +45,7 @@ struct Fast {
     tc::PlayerState state[2], pendingState[2], prevState[2];
     Ref<CheckpointObject> cp, pending;
     int cpTick = 0, pendingTick = 0;
-    bool checking = false, bad = false;
+    bool checking = false, bad = false, compared = false;
     bool checkpoints = false, rejoin = false;
     int target = 0;
 } f;
@@ -48,14 +55,20 @@ struct Fast {
 int wanted() {
     auto& s = state();
     auto const& in = s.macro.inputs;
-    int t = static_cast<int>(in[s.index].time) - measureLimit() - 9;
-    for (size_t i = s.index; i-- > 0;) {
-        if (in[i].time > t || !in[i].down) continue;
-        bool released = false;
-        for (size_t k = i + 1; k < in.size() && in[k].time <= t; ++k)
-            if (!in[k].down && in[k].p1 == in[i].p1 && in[k].button == in[i].button) released = true;
-        if (!released) t = static_cast<int>(in[i].time) - 5;
-        break;
+    int t = static_cast<int>(in[s.index].time) - f.cap - 9;
+    // The last edge of each control matters in a dual. Rewind again
+    // if backing up over a hold exposes another player's held button.
+    bool seen[2][4]{};
+    for(size_t i=s.index;i-->0;) {
+        auto const& q=in[i];
+        if(q.time>t || q.button<1 || q.button>3) continue;
+        auto& found=seen[q.p1?0:1][q.button];
+        if(found) continue;
+        found=true;
+        if(q.down) {
+            t=int(q.time)-5;
+            for(auto& player:seen) for(auto& button:player) button=false;
+        }
     }
     return t;
 }
@@ -64,6 +77,7 @@ int wanted() {
 void fastClear() {
     f = {};
     state().retryRoute=false;
+    f.cap=measureLimit();
     f.checkpoints = PlayLayer::get() && Mod::get()->getSettingValue<bool>("checkpoints");
     f.rejoin = Mod::get()->getSettingValue<bool>("rejoin");
 }
@@ -72,11 +86,12 @@ bool fastChecking() { return f.checking; }
 // cada frame de fisica: guarda la referencia, verifica el checkpoint o detecta que volvio al recorrido original
 void fastTick() {
     auto& s = state();
-    if (s.dead || s.mode != Mode::Analyze || s.phase == 9 || (s.phase >= 3 && s.phase <= 4) || s.phase == 6) return;
+    if (s.dead || s.mode != Mode::Analyze || s.phase == 9 || (s.phase >= 3 && s.phase <= 4) || (s.phase == 6 && !s.alignReference)) return;
     // Before the last modified input, these trials cannot rejoin.
     // Always keep checkpoint verification and the full branch prefix.
     if (!f.checking && (s.phase==0 || s.phase==2 || s.phase==7) &&
         (!f.rejoin || s.tick<=s.settle+2) &&
+        !(s.phase==7 && f.probeReplay && f.probeMatched<8) &&
         !(s.phase==2 && f.branch.cp && s.tick>f.branch.tick && s.tick<=f.branch.boundary)) {
         f.same=0;
         return;
@@ -105,13 +120,17 @@ void fastTick() {
         }
     }
     size_t t = static_cast<size_t>(s.tick);
-    if (s.phase == 5) {
+    if (s.phase == 5 || s.alignReference) {
         if (f.ref.size() <= t) f.ref.resize(t + 1);
         f.ref[t] = now;
         return;
     }
     bool match = t < f.ref.size() && now.same(f.ref[t]);
-    if (f.checking) { if (!match) f.bad = true; return; }
+    if(s.phase==7 && f.probeReplay && f.probeMatched<8) {
+        if(!match) s.retryRoute=true;
+        ++f.probeMatched;
+    }
+    if (f.checking) { f.compared=true; if (!match) f.bad = true; return; }
     bool motion = match || ((s.phase==1 || s.phase==8 || s.phase==10) &&
         t < f.ref.size() && now.same(f.ref[t],false));
     if (s.phase == 10 && s.tick > static_cast<int>(s.tapEnd) && s.tick <= s.trialEnd &&
@@ -127,7 +146,7 @@ void fastTick() {
             if (!s.buffer.joining && !s.buffer.consistent && !s.buffer.delayed()) s.converged = true;
         }
     }
-    if ((s.phase > 2 && s.phase != 7 && s.phase != 8 && s.phase != 10) || !f.rejoin || s.tick <= s.settle + 2) { f.same = 0; return; }
+    if ((s.phase > 2 && s.phase != 7 && s.phase != 8 && s.phase != 10) || !f.rejoin || s.referenceThrough<s.trialEnd || s.tick <= s.settle + 2) { f.same = 0; return; }
     f.same = match ? f.same + 1 : 0;
     if (f.same >= 12) s.converged = true;
 }
@@ -138,18 +157,62 @@ void fastStep() {
     auto pl = PlayLayer::get();
     if (s.phase == 2 && f.branch.replay && s.dead && s.deathTick <= f.branch.boundary)
         s.retryRoute = true;
-    if (!f.checkpoints || !pl || s.dead || f.ref.empty()) return;
+    if(s.phase==7 && f.probeReplay && s.dead && s.deathTick<=f.probe.tick+8)
+        s.retryRoute=true;
+    if (!f.checkpoints || !pl || !pl->m_player1 || !pl->m_player2 || s.dead || f.ref.empty() || s.retryRoute) return;
+    auto released=[&] {
+        if(!s.pending[0].empty() || !s.pending[1].empty()) return false;
+        bool down[2][4]{};
+        for(size_t i=0;i<s.next && i<s.queue.size();++i) {
+            auto const& q=s.queue[i];
+            if(q.button>=1 && q.button<=3) down[q.p1?0:1][q.button]=q.down;
+        }
+        for(auto& player:down) for(bool held:player) if(held) return false;
+        return true;
+    };
+    if(s.libraryRun && (s.phase==5 || s.alignReference || f.checking) &&
+       !f.bad && f.planned.size()<24) {
+        while(f.priorAt<s.prior.size()) {
+            auto const& r=s.prior[f.priorAt];
+            if(r.stale || !r.valid() || !r.down || !std::isfinite(r.time) || r.time<1 || r.time>1.e8) {
+                ++f.priorAt;
+                continue;
+            }
+            int target=int(r.time)-f.cap-9;
+            if(s.tick<target) break;
+            ++f.priorAt;
+            if(s.tick>=target+4 || s.tick<=f.cpTick+24 ||
+               (!f.planned.empty() && s.tick<=f.planned.back().tick+24)) continue;
+            if(!released()) continue;
+            auto& snap=f.planned.emplace_back();
+            snap.tick=s.tick;
+            snap.cp=pl->createCheckpoint();
+            if(!snap.cp) {f.planned.pop_back();continue;}
+            snap.state[0]=tc::PlayerState::of(pl->m_player1);
+            snap.state[1]=tc::PlayerState::of(pl->m_player2);
+            break;
+        }
+    }
+    // Roll forward through a long open interval. Only capture an unmodified
+    // prefix, with all inputs released, at least eight ticks before the tap.
+    if(s.phase==7 && s.referenceThrough>=s.trialEnd && !s.converged) {
+        int press=s.probes[s.probeAt].press;
+        if(s.tick>=press-11 && s.tick<=press-8 && s.tick>std::max(f.cpTick,f.probe.tick)+24) {
+            if(!released()) return;
+            f.probe.cp=pl->createCheckpoint();
+            f.probe.tick=s.tick;
+            f.probe.state[0]=tc::PlayerState::of(pl->m_player1);
+            f.probe.state[1]=tc::PlayerState::of(pl->m_player2);
+            f.probeReplay=false;
+        }
+        return;
+    }
     auto& branch = f.branch;
     if (s.phase == 2 && !s.centeredRoute && s.search && !s.search->offset && !branch.cp &&
         s.tick >= branch.boundary-11 && s.tick <= branch.boundary-8 && s.tick > f.cpTick+24) {
         // Snapshot only with all buttons released. The trace to the first
         // possible changed input must be reproduced on every subsequent run.
-        bool down[2][4]{};
-        for (size_t i=0; i<s.next && i<s.queue.size(); ++i) {
-            auto const& q = s.queue[i];
-            if (q.button>=1 && q.button<=3) down[q.p1?0:1][q.button]=q.down;
-        }
-        for (auto& player : down) for (bool held : player) if (held) return;
+        if(!released()) return;
         branch.cp = pl->createCheckpoint();
         branch.tick = s.tick;
         branch.state[0] = tc::PlayerState::of(pl->m_player1);
@@ -158,12 +221,14 @@ void fastStep() {
     if (s.phase == 0 && !f.checking && !f.pending && s.search && s.search->offset == 0) {
         int t = f.target;
         if (t > f.cpTick + 24 && s.tick >= t &&
-            s.tick < static_cast<int>(s.macro.inputs[s.index].time)-measureLimit()) {
+            s.tick < static_cast<int>(s.macro.inputs[s.index].time)-f.cap && released()) {
             f.pending = pl->createCheckpoint();
             f.pendingTick = s.tick;
             f.pendingState[0] = tc::PlayerState::of(pl->m_player1);
             f.pendingState[1] = tc::PlayerState::of(pl->m_player2);
         }
+        if(s.referenceThrough>=s.trialEnd && (f.pending || t<=f.cpTick+24))
+            s.converged=true;
     }
 }
 
@@ -177,6 +242,7 @@ bool fastPromote() {
     f.cpTick = f.pendingTick;
     f.pending = nullptr;
     f.checking = true;
+    f.compared=false;
     f.bad = false;
     return true;
 }
@@ -184,7 +250,8 @@ bool fastPromote() {
 // fin de la pasada de comprobacion: si no repite igual, se descarta
 void fastVerify(bool died) {
     f.checking = false;
-    bool ok = !died && !f.bad;
+    bool ok = f.compared && !died && !f.bad;
+    if(!ok) f.planned.clear();
     if (!ok) { // queda el anterior; se intenta otro checkpoint mas adelante
         f.cp = f.prev;
         for (int i = 0; i < 2; ++i) f.state[i] = f.prevState[i];
@@ -207,9 +274,29 @@ void fastRestart() {
         if (s.phase == 2)
             branch.boundary = static_cast<int>(s.macro.inputs[s.follow].time + double(s.search->lo)/s.div);
     }
+    if(s.retryRoute && s.phase==7) f.probe={};
+    f.probeReplay=false;
+    f.probeMatched=0;
     s.retryRoute = false;
     if (s.phase == 0 && f.checkpoints && !f.checking && s.search && s.search->offset == 0)
         f.target = wanted();
+    if(s.libraryRun && s.phase==0 && !f.checking && f.checkpoints && s.search &&
+       !s.search->offset && s.referenceThrough>=s.trialEnd && !f.planned.empty()) {
+        std::erase_if(f.planned,[](auto const& snap){return snap.tick<f.target;});
+        if(!f.planned.empty() && f.planned.front().tick<f.target+4 &&
+            f.planned.front().tick>f.cpTick+24 && f.planned.front().cp) {
+            auto& snap=f.planned.front();
+            f.pending=snap.cp;
+            f.pendingTick=snap.tick;
+            for(int i=0;i<2;++i) f.pendingState[i]=snap.state[i];
+            f.planned.erase(f.planned.begin());
+            s.tick=s.trialEnd;
+            s.dead=s.completed=s.converged=false;
+            s.deathTick=-1;
+            s.cache.hit=true;
+            return;
+        }
+    }
     // The held press may start before the current checkpoint. Use only
     // an earlier verified snapshot, never one after the removed release.
     bool previous = s.phase == 8 && f.cpTick >= static_cast<int>(s.buffer.start) &&
@@ -229,20 +316,33 @@ void fastRestart() {
         tick = branch.tick;
         snapshot = branch.state;
     }
-    s.loadedCheckpoint = nullptr;
-    if (use) {
-        pl->m_checkpointArray->removeAllObjects();
-        pl->m_checkpointArray->addObject(chosen);
+    if(s.phase==7 && pl && f.checkpoints && f.probe.cp && f.probe.tick>tick &&
+       f.probe.tick+8<=s.probes[s.probeAt].press) {
+        chosen=f.probe.cp;
+        tick=f.probe.tick;
+        snapshot=f.probe.state;
+        use=f.probeReplay=true;
     }
+    s.loadedCheckpoint = nullptr;
+    bool direct=use && pl->m_checkpointArray && pl->m_checkpointArray->count()==0;
+    if(direct) pl->m_checkpointArray->addObject(chosen);
     restart();
     if (use) {
-        pl->m_checkpointArray->removeAllObjects();
+        if(direct) pl->m_checkpointArray->removeObject(chosen);
         if (s.loadedCheckpoint != chosen) {
             s.resetting = true;
             pl->loadFromCheckpoint(chosen);
             s.resetting = false;
         }
-        if (snapshot[0].sameMode(pl->m_player1)) snapshot[0].applyTo(pl->m_player1);
+        if(!pl->m_player1 || !pl->m_player2 || !snapshot[0].sameMode(pl->m_player1) ||
+           (pl->m_gameState.m_isDualMode && !snapshot[1].sameMode(pl->m_player2))) {
+            if(f.checking) f.bad=true;
+            if(f.probeReplay) f.probe={};
+            if(branch.replay) branch.cp=nullptr;
+            branch.replay=f.probeReplay=false;
+            return restart();
+        }
+        snapshot[0].applyTo(pl->m_player1);
         if (snapshot[1].sameMode(pl->m_player2)) snapshot[1].applyTo(pl->m_player2);
         s.tick = tick;
         s.next = std::lower_bound(s.queue.begin(), s.queue.end(), tick + 1,

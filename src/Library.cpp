@@ -1,5 +1,7 @@
 #include "Session.hpp"
 #include <cstring>
+#include <algorithm>
+#include <ctime>
 
 using namespace geode::prelude;
 namespace fs = std::filesystem;
@@ -8,17 +10,25 @@ namespace fs = std::filesystem;
 namespace afw {
 
 static uint64_t runId(Run const& run) {
-    uint64_t h = 1469598103934665603ull;
-    for (auto const& in : run.inputs)
-        for (int64_t v : {static_cast<int64_t>(std::llround(in.time * 16)), static_cast<int64_t>(in.button),
-                          static_cast<int64_t>(in.p1 * 2 + in.down)})
-            h = (h ^ static_cast<uint64_t>(v)) * 1099511628211ull;
+    uint64_t h=gaps::identity(run);
+    h=(h^run.completed)*1099511628211ull;
+    if(auto layer=activeLayer(); layer && layer->m_level) {
+        // Unsaved editor changes are absent from GJGameLevel::m_levelString.
+        if(inEditor()) h=(h^gaps::nameKey(LevelEditorLayer::get()->getLevelString()))*1099511628211ull;
+        else {
+            auto const& data=layer->m_level->m_levelString;
+            h=(h^gaps::nameKey(std::string_view(data.data(),data.size())))*1099511628211ull;
+        }
+        h=(h^layer->m_level->m_twoPlayerMode)*1099511628211ull;
+    }
     auto mod = Mod::get();
-    auto text = fmt::format("v1310|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", measureLimit(), mod->getSettingValue<std::string>("precision"),
+    auto text = fmt::format("v1350|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", measureLimit(), state().forceMax ? std::string("Max") : mod->getSettingValue<std::string>("precision"),
         mod->getSettingValue<std::string>("subframe"), mod->getSettingValue<double>("cbf-up-to"),
         mod->getSettingValue<int64_t>("survive-frames"), mod->getSettingValue<int64_t>("margin-frames"),
         mod->getSettingValue<std::string>("release-mode"), mod->getSettingValue<bool>("until-next"),
         mod->getSettingValue<bool>("find-extra"), mod->getSettingValue<bool>("weird-patterns"));
+    for(auto key:{"flex-flight","adapt-next","rejoin","checkpoints","fix-macros","route","chain"})
+        text+=mod->getSettingValue<bool>(key)?"1":"0";
     for (unsigned char c : text) h = (h ^ c) * 1099511628211ull;
     return h;
 }
@@ -76,6 +86,7 @@ bool canResume(GJGameLevel* level, Run const& run) {
 bool resumeAnalysis(GJGameLevel* level) {
     auto& s = state();
     s.runId = runId(s.macro);
+    if(s.libraryRun) return false;
     auto res = utils::file::readJson(utf(resumePath(level)));
     if (s.temporary || !res) return false;
     auto root = res.unwrap();
@@ -91,9 +102,21 @@ bool resumeAnalysis(GJGameLevel* level) {
     if(header[2]>(data.size()-at)/sizeof(gaps::Span)) return false;
     size_t begin=at;
     at+=header[2]*sizeof(gaps::Span);
-    if(header[3]>(data.size()-at)/sizeof(gaps::Range)) return false;
+    if(header[3]>(data.size()-at)/sizeof(gaps::Range) ||
+       at+header[3]*sizeof(gaps::Range)!=data.size()) return false;
+    // Reject inconsistent data before mutating any current analysis.
+    for(size_t pos=begin;pos<at;pos+=sizeof(gaps::Span)) {
+        gaps::Span r{};
+        std::memcpy(&r,data.data()+pos,sizeof(r));
+        if(!gaps::validSpan(r)) return false;
+    }
+    for(size_t pos=at;pos<data.size();pos+=sizeof(gaps::Range)) {
+        gaps::Range r{};
+        std::memcpy(&r,data.data()+pos,sizeof(r));
+        if(!gaps::validSample(r)) return false;
+    }
     auto macro=parseRun(root["macro"]);
-    if(header[1]>=macro.inputs.size()) return false;
+    if(gaps::identity(macro)!=gaps::identity(s.macro) || macro.completed!=s.macro.completed || header[1]>=macro.inputs.size()) return false;
     s.macro=std::move(macro);
     s.index=header[1];
     parseResults(root);
@@ -117,13 +140,21 @@ void storeAnalysis(GJGameLevel* level) {
     for (char c : std::string(level->m_levelName)) name += std::isalnum(static_cast<unsigned char>(c)) || c == ' ' ? c : '_';
     auto root = analysisJson();
     root["macro"] = runJson(s.macro);
-    write(dir / fmt::format("{} {}.json", name, std::time(nullptr)), root);
+    auto mode=s.forceMax ? std::string("Max") : Mod::get()->getSettingValue<std::string>("precision");
+    auto now=std::time(nullptr);
+    char stamp[32]{};
+    if(auto t=std::localtime(&now)) std::strftime(stamp,sizeof(stamp),"%Y-%m-%d %H-%M-%S",t);
+    auto base=fmt::format("{} - {} - {}",name,mode,stamp);
+    auto path=dir/(base+".json");
+    std::error_code ec;
+    for(int i=2;fs::exists(path,ec);++i) path=dir/fmt::format("{} ({}).json",base,i);
+    if(ec || !write(path,root)) Notification::create("Analysis file could not be saved",NotificationIcon::Error)->show();
 }
 
 std::vector<fs::path> listAnalyses() {
     std::vector<std::pair<fs::file_time_type, fs::path>> found;
     std::error_code ec;
-    for (auto const& e : fs::directory_iterator(saveDir() / "analyses", ec)) found.push_back({e.last_write_time(ec), e.path()});
+    for (auto const& e : fs::directory_iterator(saveDir() / "analyses", ec)) if(e.path().extension()==".json" && e.is_regular_file(ec)) found.push_back({e.last_write_time(ec), e.path()});
     std::sort(found.rbegin(), found.rend());
     std::vector<fs::path> out;
     for (auto& f : found) out.push_back(std::move(f.second));
@@ -136,12 +167,33 @@ bool useAnalysis(fs::path const& path) {
     auto res = utils::file::readJson(utf(path));
     if (!layer || busy() || !res) return false;
     auto root = res.unwrap();
+    if(!root["results"].isArray() || !root["results"].size()) return false;
+    if(!root["macro"].isObject() && root["sourceRun"].isObject()) root["macro"]=root["sourceRun"];
+    if(!root["macro"].isObject() || !root["macro"]["inputs"].isArray()) return false;
+    auto const& inputs=root["macro"]["inputs"];
+    if(inputs.size()==0 || inputs.size()>20000) return false;
+    for(auto const& edge:inputs)
+        if(!edge.isObject() || !edge.contains("t") || !edge.contains("d") || !edge["t"].isNumber() || !edge["d"].isBool()) return false;
+    for(auto const& r:root["results"]) {
+        if(!r.isObject() || !r.contains("t") || !r.contains("w") || !r["t"].isNumber() || !r["w"].isNumber()) return false;
+        auto time=r["t"].asDouble().unwrapOr(-1.);
+        if(!std::isfinite(time) || time<0 || time>1.e8) return false;
+    }
+    auto run=parseRun(root["macro"]);
+    if(run.inputs.empty() || run.inputs.size()!=inputs.size() || run.end<=0 ||
+       !std::is_sorted(run.inputs.begin(),run.inputs.end(),[](auto const& a,auto const& b){return a.time<b.time;}) ||
+       std::any_of(run.inputs.begin(),run.inputs.end(),[](auto const& i){
+           return !std::isfinite(i.time) || i.time<0 || i.time>1.e8 || i.button<1 || i.button>3;
+       })) return false;
     auto& s = state();
     s.cur = {};
-    s.last = parseRun(root["macro"]);
+    s.temporary=s.wantTemporary=false;
+    s.last = std::move(run);
     s.last.imported = true;
     s.results.clear();
     parseResults(root);
+    s.analyzed=s.last;
+    if(s.gapKey!=gaps::identity(s.last)) projClear();
     s.savedHash = 0;
     save(layer->m_level, s.last);
     saveResults(layer->m_level);

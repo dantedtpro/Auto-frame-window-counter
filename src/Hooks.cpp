@@ -1,4 +1,5 @@
 #include "Session.hpp"
+#include "DeepProfile.hpp"
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PlayLayer.hpp>
 #include <Geode/modify/LevelEditorLayer.hpp>
@@ -22,6 +23,7 @@ static void markDeath() {
 
 class $modify(GJBaseGameLayer) {
     void update(float dt) {
+        if(afw::nerfSandbox) return GJBaseGameLayer::update(dt);
         auto& intro = afw::state().introLeft;
         if (intro > 0 && afw::activeLayer() == this) {
             intro -= afw::recording() ? 1.f / afw::videoFps() : dt; // en video cuenta por cuadro grabado
@@ -60,15 +62,17 @@ class $modify(GJBaseGameLayer) {
     }
 
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
-        if (dt > 0 && !isHalfTick) {
+        if (dt > 0 && !isHalfTick && (!afw::busy() || afw::activeLayer()==this)) {
             auto& s = afw::state();
             if (s.accum > 0) s.fullStep = s.accum;
             s.accum = 0;
             ++s.tick;
-            if (s.mode==afw::Mode::Analyze && s.phase==afw::routePhase) {
-                if(auto pl=PlayLayer::get(); pl && static_cast<GJBaseGameLayer*>(pl)==this && !s.resetting)
+            if(afw::nerfSandbox) {
+                if(!s.resetting && !s.dead) afw::inject(this);
+            } else if (s.mode==afw::Mode::Analyze && s.phase==afw::routePhase) {
+                if(auto pl=PlayLayer::get(); pl && !s.resetting && !s.completed && !s.dead)
                     afw::sampleFlight(pl,s.tick-1);
-                afw::inject(this);
+                if(!s.resetting && !s.completed && !s.dead) afw::inject(this);
             }
             else {
                 afw::projTick(this);
@@ -149,13 +153,17 @@ class $modify(PlayLayer) {
         if (session.mode==afw::Mode::Play && !session.resetting)
             return afw::stopBusy(nullptr); // stopBusy performs one guarded reset
 
+        if (session.mode==afw::Mode::Analyze && !session.resetting && session.phase==afw::routePhase) {
+            markDeath();
+            return;
+        }
         afw::closeAttempt(false);
         afw::startAttempt();
         PlayLayer::resetLevel();
     }
 
     void destroyPlayer(PlayerObject* player, GameObject* object) {
-        if (afw::busy() && object != m_anticheatSpike) {
+        if (afw::busy() && (!object || object != m_anticheatSpike)) {
             auto& s = afw::state();
             if (!s.dead) {
                 if(s.mode==afw::Mode::Analyze && s.phase==afw::routePhase)
@@ -171,6 +179,18 @@ class $modify(PlayLayer) {
             afw::closeAttempt(false);
             s.dead = true; // ignora clicks hasta reiniciar
         }
+    }
+
+    // The normal end sequence schedules levelComplete on the render clock.
+    // Turbo trials use the engine's end event, without queuing that animation
+    // or letting its callback finish an unrelated attempt after a reset.
+    void playEndAnimationToPos(CCPoint position) {
+        auto& s=afw::state();
+        if (s.mode==afw::Mode::Analyze && !s.resetting) {
+            s.completed=true;
+            return;
+        }
+        PlayLayer::playEndAnimationToPos(position);
     }
 
     void levelComplete() {
@@ -238,6 +258,7 @@ class $modify(PlayLayer) {
 
 class $modify(AFWEditor, LevelEditorLayer) {
     bool init(GJGameLevel* level, bool noUI) {
+        if(afw::nerfSandbox) return LevelEditorLayer::init(level,noUI);
         afw::state() = afw::State{};
         if (!LevelEditorLayer::init(level, noUI)) return false;
         afw::loadResults(level);
@@ -246,6 +267,11 @@ class $modify(AFWEditor, LevelEditorLayer) {
     }
 
     void watch(float) { afw::watchLevel(); }
+
+    void playerTookDamage(PlayerObject* player) {
+        if(afw::nerfSandbox && !afw::state().resetting) markDeath();
+        LevelEditorLayer::playerTookDamage(player);
+    }
 
     void onPlaytest() {
         afw::startAttempt();
@@ -265,7 +291,7 @@ class $modify(AFWEditor, LevelEditorLayer) {
 
     void postUpdate(float dt) {
         LevelEditorLayer::postUpdate(dt);
-        drawOverlay(this);
+        if(!afw::nerfSandbox) drawOverlay(this);
     }
 };
 
@@ -322,6 +348,10 @@ class $modify(PauseLayer) {
 };
 
 $on_mod(Loaded) {
+    static afw::ProfileSelection profile{Mod::get()->getSettingValue<std::string>("precision")=="Deep"};
+    listenForSettingChanges<std::string>("precision", [](std::string_view value) {
+        profile.select(Mod::get(),value);
+    });
     listenForKeybindSettingPresses("key-analyze", [](Keybind const&, bool down, bool repeat, double) {
         if (down && !repeat) afw::toggleAnalysis();
     });

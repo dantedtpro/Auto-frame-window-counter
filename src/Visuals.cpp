@@ -21,7 +21,7 @@ static bool passed(Result const& r) { return r.time <= state().tick; }
 
 static bool listed(Result const& r) {
     int t = tierOf(r.window);
-    return shownResult(r) && t < 12 && bands()[t].on;
+    return r.valid() && r.tag!="+" && t>=0 && t<12 && t<tiers() && bands()[t].on;
 }
 
 static bool watching() {
@@ -31,17 +31,21 @@ static bool watching() {
 
 // precision acumulada hasta el ultimo click pasado, en % de la del nivel (se recalcula solo si cambia)
 static std::pair<double, double> prefixPrecision() {
-    static size_t lastCount = 0;
+    static std::vector<Timing> previous;
+    static std::array<double,4> settings{};
     static double lastTotal = -1, value = 0;
     auto& s = state();
     std::vector<Timing> list;
     for (auto const& r : s.results)
         if (passed(r) && r.valid() && r.window > 0) list.push_back({r.time / 240.0, r.window});
-    if (list.size() != lastCount || s.lstar != lastTotal) {
-        lastCount = list.size();
+    std::array options{setting<double>("respawn"),setting<double>("target-hours"),
+        setting<double>("nerve"),setting<double>("fatigue")};
+    if (settings!=options || s.lstar!=lastTotal || !std::equal(previous.begin(),previous.end(),
+        list.begin(),list.end(),[](auto a,auto b){return a.seconds==b.seconds && a.frames==b.frames;})) {
+        settings=options;
+        previous=list;
         lastTotal = s.lstar;
-        value = precision(list, {setting<double>("respawn"), setting<double>("target-hours") * 3600.0,
-            setting<double>("nerve"), setting<double>("fatigue")});
+        value = precision(list, {options[0],options[1]*3600.,options[2],options[3]});
     }
     return {s.lstar > 0 ? std::min(100.0, value * 100 / s.lstar) : 0, value};
 }
@@ -86,23 +90,24 @@ static void drawMarkers(GJBaseGameLayer* layer) {
         if (++count > 1500) continue;
         auto c = r.valid() ? tierColor(tierOf(r.window)) : ccColor3B{160, 160, 160};
         auto one = CCNode::create();
-        one->setTag(static_cast<int>(r.time)); // para mostrarlo recien al pasar
-        for (auto at : {CCPoint{r.x, r.y}, CCPoint{r.x2, r.y2}}) { // en dual, un aro por jugador (cuenta una vez)
-            if (at.x == 0 && at.y == 0) continue;
+        one->setTag(static_cast<int>(std::ceil(r.time))); // para mostrarlo recien al pasar
+        auto value=!r.valid()?std::string("?"):fmt::format("{}{}{}",r.stale?"~":"",
+            r.fine?fmt::format("{:.2f}",r.window):fmt::format("{:.3g}",r.window),r.tag);
+        plan::markerPositions(r,[&](float x,float y) {
+            CCPoint at{x,y};
             if (auto ring = CCSprite::create("ring.png"_spr)) {
                 ring->setScale(26.f / ring->getContentWidth());
                 ring->setColor(c);
                 ring->setPosition(at);
                 one->addChild(ring);
             }
-        }
-        auto label = CCLabelBMFont::create(!r.valid() ? "?" : fmt::format("{}{}{}", r.stale ? "~" : "",
-            r.fine ? fmt::format("{:.2f}", r.window) : fmt::format("{:.3g}", r.window), r.tag).c_str(), "bigFont.fnt");
-        label->setScale(0.42f);
-        label->setColor(c);
-        label->setAnchorPoint({1.f, 0.5f});
-        label->setPosition({r.x - 15.f, r.y});
-        one->addChild(label);
+            auto label=CCLabelBMFont::create(value.c_str(),"bigFont.fnt");
+            label->setScale(.42f);
+            label->setColor(c);
+            label->setAnchorPoint({1.f,.5f});
+            label->setPosition({x-15.f,y});
+            one->addChild(label,1);
+        });
         root->addChild(one);
     }
     objects->addChild(root, 1500);
@@ -295,7 +300,7 @@ void refreshVisuals(GJBaseGameLayer* layer) {
         if (!last || r.time > last->time) last = &r;
     }
     // sonido al aparecer cada ventana
-    static double heard = -1;
+    auto& heard=s.heard;
     if (s.tick < heard) heard = -1;
     if (has && last && last->time > heard) {
         heard = last->time;

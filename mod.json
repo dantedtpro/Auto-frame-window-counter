@@ -5,7 +5,7 @@
   },
   "id": "dantedtpro.auto-frame-window",
   "name": "Auto Frame Window Counter",
-  "version": "v1.31.0",
+  "version": "v1.35.0",
   "developer": "dantedtpro",
   "description": "Measures frame windows by replaying your run or a macro. For practice and analysis only.",
   "settings": {
@@ -15,18 +15,19 @@
     },
     "precision": {
       "name": "Search accuracy",
-      "description": "How each window is searched. Fast jumps to the edges and assumes the window has no gaps. Normal checks every step outward from your click. Max keeps looking past a failure to find split windows, and is the slowest.",
+      "description": "How each window is searched. Fast jumps to the edges and assumes the window has no gaps. Normal checks every step outward from your click. Max stops after three misses. Deep scans the full range, including disconnected windows. Selecting Deep sets a 16-frame limit, quarter ticks up to 4 frames, flight releases and a 4-tick margin. It disables early rejoin. Manual edits last until you select Deep again.",
       "type": "string",
       "default": "Normal",
       "one-of": [
         "Fast",
         "Normal",
-        "Max"
+        "Max",
+        "Deep"
       ]
     },
     "max-window": {
       "name": "Max window (frames)",
-      "description": "Only used when the last band is open (like 10+): windows bigger than this are not shown. If the last band has an end (like 12-14), that end is the limit. Lower is faster.",
+      "description": "Deep always uses this search limit. Other profiles use the highest band limit unless the last band is open. Bands control which results are displayed.",
       "type": "int",
       "default": 12,
       "min": 1,
@@ -118,13 +119,13 @@
     },
     "until-next": {
       "name": "Test until next press",
-      "description": "On uses the next press plus the margin below. Ship, wave and swing use one extra frame. Off uses the fixed duration below. The last input uses the fixed duration.",
+      "description": "On uses the next press plus the margin below. Deep uses the next press on the same control. Other profiles use one extra tick in flight. Off uses the fixed duration below. The last input uses the fixed duration.",
       "type": "bool",
       "default": true
     },
     "margin-frames": {
       "name": "Margin after next click",
-      "description": "An attempt is valid if it reaches the next click and survives these extra frames. Higher is stricter: in ship and spam it can turn small drifts into fake 1-frame windows.",
+      "description": "An attempt is valid if it reaches the next click and survives these extra frames. Deep applies this margin in flight too. Long margins can attribute unrelated deaths to a click.",
       "type": "int",
       "default": 15,
       "min": 0,

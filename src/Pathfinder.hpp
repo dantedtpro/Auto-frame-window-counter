@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <set>
+#include <map>
 #include <numeric>
 #include <vector>
 
@@ -53,7 +54,7 @@ struct Trend {
     double estimate(double now) const {
         if(points.size()<2 || stalled(now)) return 0.;
         double gain=points.back().fraction-points.front().fraction;
-        double dt=points.back().seconds-points.front().seconds;
+        double dt=now-points.front().seconds;
         if(dt<2. || gain<.002) return 0.;
         return dt*(1.-points.back().fraction)/gain;
     }
@@ -144,12 +145,65 @@ struct Node {
     }
 };
 
+// Intern exact blocks of 32 edges. Long routes share almost all blocks,
+// so extending a 900-edge path no longer flushes all search history
+// every 1,666 attempts. Zero padding is unique because ticks start at 1.
+struct History {
+    using Block=std::array<int,32>;
+    std::map<std::pair<unsigned,Block>,unsigned> blocks;
+    std::set<unsigned> ends;
+    // Cache the exact path through the prefix tree. Reuse whole unchanged
+    // blocks only. The partially filled last block is always interned again.
+    Events previous;
+    std::vector<unsigned> chain{0};
+    unsigned intern(Events const& e,std::size_t n) {
+        auto count=std::min(n,previous.size());
+        auto common=std::size_t(std::mismatch(e.begin(),e.begin()+count,previous.begin()).first-e.begin());
+        auto start=common/32*32;
+        chain.resize(start/32+1);
+        previous.resize(start);
+        previous.insert(previous.end(),e.begin()+start,e.begin()+n);
+        unsigned id=chain.back();
+        for(std::size_t i=start;i<n;i+=32) {
+            Block b{};
+            auto length=std::min<std::size_t>(32,n-i);
+            std::copy_n(e.begin()+i,length,b.begin());
+            id=blocks.try_emplace(std::make_pair(id,b),unsigned(blocks.size()+1)).first->second;
+            if(length==32) chain.push_back(id);
+        }
+        return id;
+    }
+    bool add(Events const& e) {return ends.insert(intern(e,e.size())).second;}
+};
+
+// A timing result covers exactly the commands through its horizon, in
+// both lanes. No reuse across jobs, failed branches, or final verification.
+struct TimingCache {
+    History lanes[2];
+    std::map<std::pair<unsigned,unsigned>,int> passed;
+    auto key(Events const& a,Events const& b,int through) {
+        auto lane=[&](int i,Events const& e) {
+            auto n=std::upper_bound(e.begin(),e.end(),through)-e.begin();
+            return lanes[i].intern(e,std::size_t(n));
+        };
+        return std::pair{lane(0,a),lane(1,b)};
+    }
+    bool known(Events const& a,Events const& b,int through) {
+        if(lanes[0].blocks.size()+lanes[1].blocks.size()>64000) *this={};
+        auto it=passed.find(key(a,b,through));
+        return it!=passed.end() && it->second>=through;
+    }
+    void remember(Events const& a,Events const& b,int through) {
+        auto& end=passed[key(a,b,through)];
+        end=std::max(end,through);
+    }
+};
+
 // Expand near a failed collision, keeping alternative prefixes for backtracking.
 // Adjacent offsets probe timing tolerance using the same GD simulation.
 struct Planner {
     std::vector<Node> beam;
-    std::set<Events> visited;
-    std::size_t stored=0;
+    History visited;
     Events current, center, guide;
     struct Rejected {
         Events inputs;
@@ -172,8 +226,43 @@ struct Planner {
         }
         return false;
     }
+    // If a shifted input died at D, every proposed centre which must
+    // test that same input through D is unsafe. A changed suffix before
+    // D is never pruned. Only call after confirming from the start.
+    void rejectTiming(Events const& trial,std::size_t i,int death) {
+        if(i>=trial.size() || death<trial[i]) return;
+        auto prefix=Events(trial.begin(),std::upper_bound(trial.begin(),trial.end(),death));
+        for(int d : {0,-1,1,-2,2}) {
+            int centre=trial[i]+d;
+            if(centre<1 || centre>death || centre+144<death) continue;
+            prefix[i]=centre;
+            if(human(prefix)) rejectPrefix(prefix,death);
+        }
+    }
     std::vector<Node> fallback;
     bool guided=false;
+    // Spread flight and ground starts across different lead times.
+    // Focus on the last useful approach when the next obstacle behaves
+    // similarly. An unsuccessful local sample falls through to the beam.
+    int furthest=0;
+    int lastGain=0;
+    // Re-open an earlier approach after a plateau instead of spending the
+    // entire beam on edits just before the same obstacle.
+    bool retreat() {
+        if(fallback.empty() || trials-lastGain<48 || (trials-lastGain)%12!=0) return false;
+        int k=(trials-lastGain)/12;
+        auto& n=fallback[(k/4)%fallback.size()];
+        if(n.edges.empty()) return false;
+        int at=n.death-48-(k*43)%480;
+        if(at<1) return false;
+        auto e=n.edges;
+        while(!e.empty() && e.back()>at-minEdge) e.pop_back();
+        edit=int(e.size());
+        e.push_back(at);
+        if(edit%2==0) e.push_back(at+minEdge+(k*17)%52);
+        parentTick=at;parentDepth=0;parentCursor=80;
+        return accept(std::move(e));
+    }
     // Rejoin a recorded suffix only at a matching button state. Keep the
     // unassisted candidate too if the recording fails further ahead.
     bool resume(Events e) {
@@ -207,7 +296,7 @@ struct Planner {
             if(k) {
                 int slot=(k-1)%cells;
                 // A coprime step visits every cell once before repeating.
-                int stride=cells>13?13:41;
+                int stride=std::max(1,int(cells*.382));
                 while(std::gcd(stride,cells)>1) ++stride;
                 lead=std::min(span,3+5*((slot*stride+(n.airborne?3:5))%cells));
             }
@@ -230,16 +319,20 @@ struct Planner {
     }
     static constexpr int width=28;
     bool accept(Events e) {
-        if(blocked(e) || !human(e) || !visited.insert(e).second) return false;
-        stored+=e.size()+1;
-        if(stored>1500000 || visited.size()>50000) {
-            visited.clear(); visited.insert(e); stored=e.size()+1;
+        if(blocked(e) || !human(e) || !visited.add(e)) return false;
+        // Bound pathological memory use. Retain the active frontier on
+        // rollover, including the candidate just accepted.
+        if(visited.blocks.size()>300000) {
+            visited={};
+            for(auto const& node:beam) visited.add(node.edges);
+            visited.add(e);
         }
         current=std::move(e);
         return true;
     }
     void push(Events e,int tick,bool air,int safety,int stagnant=0) {
         if(tick<2) return;
+        if(tick>furthest) {furthest=tick;lastGain=trials;}
         while(!e.empty() && e.back()>=tick) e.pop_back();
         for(auto& n:beam) if(n.death==tick && n.edges==e) {
             n.margin=std::max(n.margin,safety);
@@ -284,8 +377,26 @@ struct Planner {
         }
         return false;
     }
+    // A sequence of changing holds can cross a flight corridor where no
+    // single change improves the frontier. Vary the entry, duty and phase
+    // together. The same human and timing checks apply to these candidates.
+    bool corridor(Node const& n,int k) {
+        int start=std::max(1,n.death-72-(k*37)%240);
+        auto e=n.edges;
+        while(!e.empty() && e.back()>start-minEdge) e.pop_back();
+        edit=int(e.size());
+        for(int at=start,j=0;at<n.death+64;++j) {
+            e.push_back(at);
+            int bias=(k/3)%9-4;
+            int duration=20+(k*13+j*7+j*j)%15+(e.size()%2?bias:-bias);
+            at+=duration;
+        }
+        parentTick=n.death;parentDepth=0;parentCursor=80;
+        return accept(std::move(e));
+    }
     bool next() {
         lastLead=0;
+        if(trials-lastGain>=96 && retreat()) return true;
         static constexpr int ground[]={30,44,18,56,10,68,24,36,5,80,14,50,96,62,21,115};
         static constexpr int flight[]={18,28,12,40,54,8,22,33,48,65,4,80,15,36,60,100};
         static constexpr int fine[]={-4,4,-9,9,-16,16,-25,25,-1,1,-2,2,-6,6,-12,12};
@@ -298,8 +409,9 @@ struct Planner {
             if(!fallback.empty()) {
                 auto& n=fallback.back();
                 int age=trials-n.reachedAt;
+                if(n.airborne && age>=8 && age%5==3 && corridor(n,age/5)) return true;
                 if((age==0 && learned[n.airborne] && n.scan==0) ||
-                   (age>=4 && age%5!=2 && age%8!=3)) {
+                   (age>=2 && age%5!=2 && age%8!=3)) {
                     if(explore(n)) return true;
                 }
             }

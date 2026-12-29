@@ -109,6 +109,27 @@ int main(){
     assert(!prune.accept({40,60,220,240}));
     assert(prune.accept({40,60,180,200}));
     assert(prune.accept({41,60,220,240}));
+    TimingCache timings;
+    timings.remember({20,34,150},{40,61},100);
+    assert(timings.known({20,34,170},{40,61,120},100));
+    assert(!timings.known({20,34,170},{40,62},100));
+    assert(!timings.known({20,34,170},{40,61},101));
+    assert(!timings.known({20,34,96},{40,61},100));
+    History history;
+    Events longRoute;
+    for(int i=0;i<900;++i) longRoute.push_back(40*i+4);
+    assert(history.add(longRoute));
+    for(int i=1;i<=3000;++i) {
+        ++longRoute.back();
+        assert(history.add(longRoute));
+    }
+    longRoute.back()-=3000;
+    assert(!history.add(longRoute) && history.blocks.size()<3100);
+    Planner fragile;
+    fragile.rejectTiming({40,60,300},0,120);
+    assert(fragile.blocked({42,60,550}));
+    assert(!fragile.blocked({43,60,550}));
+    assert(!fragile.blocked({42,61,550}));
     Planner blocked;
     assert(blocked.accept({}));
     blocked.failed(300,false);

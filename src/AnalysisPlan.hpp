@@ -2,8 +2,53 @@
 #include <algorithm>
 #include <cmath>
 #include <vector>
+#include <utility>
 
 namespace afw::plan {
+// A shared button has one result and up to two world positions. Separate
+// two-player controls remain distinct even on exactly simultaneous ticks.
+template<class Result,class Draw>
+void markerPositions(Result const& r,Draw draw) {
+    if(r.x || r.y || r.sharedDual) draw(r.x,r.y);
+    if(r.sharedDual && (r.x2!=r.x || r.y2!=r.y)) draw(r.x2,r.y2);
+}
+
+template<class Results> void normalizeWindows(Results& windows,bool independent) {
+    std::stable_sort(windows.begin(),windows.end(),[](auto const& a,auto const& b){return a.time<b.time;});
+    std::size_t used=0;
+    for(auto& r:windows) {
+        if(independent) r.sharedDual=false;
+        bool duplicate=false;
+        for(auto j=used;j>0 && windows[j-1].time==r.time;--j) {
+            auto& a=windows[j-1];
+            if(a.button!=r.button || a.down!=r.down) continue;
+            bool mirror=!independent && ((a.sharedDual && a.x2==r.x && a.y2==r.y) ||
+                (r.sharedDual && r.x2==a.x && r.y2==a.y));
+            if(a.p1!=r.p1 && !mirror) continue;
+            // Do not replace a measured window with a desynced mirror.
+            if(a.valid() && !r.valid() && r.sharedDual && !a.sharedDual) {
+                a.sharedDual=true;
+                a.x2=a.p1==r.p1?r.x2:r.x;
+                a.y2=a.p1==r.p1?r.y2:r.y;
+            } else if((r.sharedDual && !a.sharedDual) || (r.valid() && !a.valid())) {
+                if(a.sharedDual && !r.sharedDual) {
+                    r.sharedDual=true;
+                    r.x2=a.p1==r.p1?a.x2:a.x;
+                    r.y2=a.p1==r.p1?a.y2:a.y;
+                }
+                a=std::move(r);
+            }
+            duplicate=true;
+            break;
+        }
+        if(!duplicate) {
+            if(&windows[used]!=&r) windows[used]=std::move(r);
+            ++used;
+        }
+    }
+    windows.resize(used);
+}
+
 // New set for each click. Rounding to the CBF grid can collapse several samples.
 inline void candidates(std::vector<int>& out, int early, int late, bool refine) {
     if (!refine) out.clear();
