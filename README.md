@@ -1,4 +1,4 @@
-# Auto Frame Window Counter v1.30.0
+# Auto Frame Window Counter v1.31.0
 
 Practice and analysis only. Do not use it for records.
 
@@ -17,7 +17,7 @@ Video needs ffmpeg.exe in the mod config folder or in PATH.
 
 Open a classic level in normal mode and choose **Home > Pathfinder**. A macro is optional. The search runs in test mode from the start, can use the last recording and measured windows, and also tries an empty input sequence. F6 cancels. The progress bar reserves its final 10% for timing checks and verification. Best route shows the furthest level position reached. ETA uses recent gains. A dash indicates too little data or a stall. Corrections can rejoin a recorded suffix. Paired jumps provide a fallback when isolated edits fail. On stalls the search also retimes earlier holds, looking back up to twelve preceding presses while preserving later inputs. Ten minutes is a performance target. Search continues until a verified finish, cancellation or exhaustion of candidates. With checkpoints on, single-track searches test settled sections early and reuse checks only if the input history through their horizon matches. Repeated collisions in two-player levels also trigger edits on the other control channel. The game processes level physics, portals, slopes, triggers and modifiers. Shared duals use one track. Two-player classic levels use separate jump tracks with individual timing checks. Platformer movement is unsupported. A solution is not guaranteed.
 
-The search tries different tap times, holds and releases near failed collisions. It favors fewer inputs and tests nearby timings three ticks to either side of a candidate. Before verification each press and release must independently survive shifts of -2, -1, +1 and +2 ticks through the next 144 ticks or the end. Failure sends the search back to that input regardless of later gains. These are local samples. They cannot establish a global minimum difficulty. Input changes are at least 12 ticks apart and consecutive presses at least 32 ticks apart. The planner rejects prolonged repetitive timing and sustained near-flat ship flight. Levels requiring those maneuvers may have no accepted solution.
+The search first samples five-tick intervals with taps and holds, then explores individual ticks, paired jumps and earlier corrections. Successful lead times guide later obstacles. It favors fewer inputs and tests nearby timings three ticks to either side of a candidate. Before verification each press and release must independently survive shifts of -2, -1, +1 and +2 ticks through the next 144 ticks or the end. Failure sends the search back to that input regardless of later gains. These are local samples. They cannot establish a global minimum difficulty. Input changes are at least 12 ticks apart and consecutive presses at least 32 ticks apart. The planner rejects prolonged repetitive timing and sustained near-flat ship flight. Levels requiring those maneuvers may have no accepted solution.
 
 Two successful full runs from the beginning must agree on the finish tick and sampled movement of both active players. On success, open **Macros** and select the new **Pathfinder** AFW file in the imported folder. The selected macro is preserved. Cancellation and unsuccessful verification leave no partial route in the list.
 
@@ -58,11 +58,11 @@ Complete runs must finish. A partial recording is checked only up to its recorde
 
 ## Frame Gaps
 
-The map can play directly or after a replay.
+Run a fresh full analysis after updating to 1.31.0. Old gap maps and unfinished analysis caches are kept on disk but no longer loaded. The map can play directly or after a matching replay.
 
 Green marks areas occupied by surviving trials. Salmon marks areas reached only by trials that died. Red covers everything else, including untested areas. Blue tracks the actual replay. The red outline follows each active player's collision rectangle. Band counts and enabled window sounds remain active, without window rings.
 
-Full play-mode analyses also test extra P1 jump taps in released intervals of at least 48 physics ticks (0.2 seconds), including before the first press and after the last release. Additional presses are tested one at a time and never enter the saved macro, window statistics or notes. The map samples the analyzer's timing variations and survival deadlines. Green does not guarantee a full clear. Reanalyze old levels for salmon and dual coverage. Keep the .gaps file alongside the projection .bin when copying a saved analysis.
+Full play-mode analyses also test extra jump taps for P1 and, in independent two-player levels, P2 in released intervals of at least 48 physics ticks (0.2 seconds), including before the first press and after the last release. Additional presses are tested one at a time and never enter the saved macro, window statistics or notes. The map samples the analyzer's timing variations and survival deadlines. Green does not guarantee a full clear. Reanalyze old levels for salmon and dual coverage. Keep the .gaps file alongside the projection .bin when copying a saved analysis.
 
 
 ## Upgrading

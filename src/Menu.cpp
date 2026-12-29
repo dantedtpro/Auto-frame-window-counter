@@ -44,7 +44,7 @@ class MenuPopup : public Popup {
         return item;
     }
 
-    CCLabelBMFont* label(std::string const& text, CCPoint pos, float scale, ccColor3B color = {240,244,248},
+    CCLabelBMFont* label(std::string const& text, CCPoint pos, float scale, ccColor3B color = {255,255,255},
                          float width = 320.f, float anchor = 0.5f, char const* font = "bigFont.fnt") {
         auto l = CCLabelBMFont::create(text.c_str(), font);
         l->limitLabelWidth(width, scale, 0.05f);
@@ -56,16 +56,19 @@ class MenuPopup : public Popup {
     }
 
     bool init(geode::Function<void()> resume) {
-        if (!Popup::init(460.f, 290.f, "GJ_square02.png")) return false;
+        if (!Popup::init(460.f, 290.f, "GJ_square01.png")) return false;
         m_resume = std::move(resume);
-        this->setTitle("Auto Frame Window 1.30.0");
+        this->setTitle("Auto Frame Window");
         if (auto logo = CCSprite::create("afw-button.png"_spr)) {
             logo->setScale(34.f / logo->getContentWidth());
             logo->setPosition({58.f, 265.f});
             m_mainLayer->addChild(logo);
         }
-        auto panel = CCLayerColor::create({0, 0, 0, 80}, 336.f, 240.f);
-        panel->setPosition({112.f, 12.f});
+        auto panel = cocos2d::extension::CCScale9Sprite::create("square02_001.png");
+        panel->setContentSize({336.f,240.f});
+        panel->setColor({0,0,0});
+        panel->setOpacity(92);
+        panel->setPosition({CX,132.f});
         m_mainLayer->addChild(panel);
         m_tabs = CCMenu::create();
         m_tabs->setPosition({0.f, 0.f});
@@ -78,11 +81,11 @@ class MenuPopup : public Popup {
     void drawTabs() {
         m_tabs->removeAllChildren();
         char const* names[] = {"Home", "Macros", "Analysis", "Clicks", "Heatmap", "Train", "Bands", "Modes", "Options"};
-        for (int i = 0; i < 9; ++i)
-            tile(m_tabs,names[i],58.f,232.f-i*26.f,92.f,22.f,[this,i] {
-                s_tab=i; m_categories=true; later();
-            }, i==s_tab ? ccColor4B{63,89,109,255} : ccColor4B{31,38,47,240},
-               i==s_tab ? ccColor3B{255,255,255} : ccColor3B{198,209,219},.34f);
+        for (int i=0;i<9;++i) {
+            nativeButton(m_tabs,names[i],58.f,232.f-i*26.f,89.f,23.f,
+                [this,i]{s_tab=i; m_categories=true; later();},
+                i==s_tab?"GJ_button_01.png":"GJ_button_04.png",.35f);
+        }
     }
 
     // rebuild next frame, so a button is never deleted while it runs
@@ -118,20 +121,17 @@ class MenuPopup : public Popup {
         action();
     }
 
-    // Fixed hit targets keep neighboring actions aligned even with long names.
-    void tile(CCMenu* menu, std::string const& text, float x, float y, float w, float height,
-              geode::Function<void()> action, ccColor4B bg, ccColor3B ink, float scale = .36f) {
-        auto face = CCNode::create();
-        face->setContentSize({w,height});
-        face->setAnchorPoint({.5f,.5f});
-        auto fill = CCLayerColor::create(bg,w,height);
-        face->addChild(fill);
-        auto title = CCLabelBMFont::create(text.c_str(),"bigFont.fnt");
-        title->limitLabelWidth(w-10.f,scale,.1f);
-        title->setPosition({w*.5f,height*.5f+1.f});
-        title->setColor(ink);
+    void nativeButton(CCMenu* menu, std::string const& text, float x, float y,
+                      float width,float height,geode::Function<void()> action,
+                      char const* texture,float scale) {
+        auto face=cocos2d::extension::CCScale9Sprite::create(texture);
+        face->setContentSize({width*2,height*2});
+        face->setScale(.5f);
+        auto title=CCLabelBMFont::create(text.c_str(),"bigFont.fnt");
+        title->limitLabelWidth(width*2-20.f,scale*2,.2f);
+        title->setPosition({width,height+1.f});
         face->addChild(title,1);
-        auto item = CCMenuItemExt::createSpriteExtra(face,[action=std::move(action)](auto) mutable { action(); });
+        auto item=CCMenuItemExt::createSpriteExtra(face,[action=std::move(action)](auto) mutable {action();});
         item->setPosition({x,y});
         menu->addChild(item);
     }
@@ -141,14 +141,10 @@ class MenuPopup : public Popup {
         auto layer = activeLayer();
         bool editor = inEditor();
         bool resume = layer && canResume(layer->m_level,s.last);
-        ccColor3B const white{240,244,248}, muted{179,192,203}, mint{154,208,205};
-        ccColor4B const dark{41,50,62,255}, blue{63,78,96,255};
-        auto panel = [&](float x,float y,float w,float height,ccColor4B color) {
-            auto n = CCLayerColor::create(color,w,height);
-            n->setPosition({x,y});
-            m_page->addChild(n,-1);
-        };
-        panel(112,12,336,240,{22,27,34,252});
+        ccColor3B const white{255,255,255}, gold{255,225,125};
+        constexpr auto green="GJ_button_01.png";
+        constexpr auto blue="GJ_button_04.png";
+        constexpr auto brown="GJ_button_02.png";
         int clicks=0, perfects=0;
         double hardest=0, limit=Mod::get()->getSettingValue<double>("perfect");
         std::vector<int> counts(tiers());
@@ -162,51 +158,42 @@ class MenuPopup : public Popup {
             if (!hardest || r.window<hardest) hardest=r.window;
         }
         auto name = layer ? std::string(layer->m_level->m_levelName) : std::string();
-        label(name.empty() ? "Current level" : name,{122,238},.44f,white,182,0);
-        label(s.results.empty() ? "No analysis" : fmt::format("L* {:.2f}   Linked {:.2f}",s.lstar,s.linked),
-              {438,238},.29f,mint,127,1);
-        label(s.results.empty() ? "Play once or select a run in Macros" :
-              fmt::format("{} clicks   /   {:.3g}f tightest   /   {} perfect",clicks,hardest,perfects),
-              {122,219},.32f,muted,315,0);
+        label(name.empty()?"Current level":name,{CX,232},.58f,white,304,.5f,"goldFont.fnt");
         if (!s.results.empty()) {
-            float step=316.f/std::max(1,tiers());
-            for(int i=0; i<tiers(); ++i) {
+            label(clicks?fmt::format("{} clicks   /   {:.3g}f tightest   /   {} perfect",clicks,hardest,perfects):
+                "No measured clicks",{CX,211},.33f,white,305);
+            float step=310.f/std::max(1,tiers());
+            for(int i=0;i<tiers();++i) {
                 int t=tiers()-1-i;
-                float x=122+i*step;
-                auto c=tierColor(t);
-                panel(x,183,step-2,25,dark);
-                panel(x,206,step-2,2,{c.r,c.g,c.b,255});
-                label(tierShort(t),{x+step*.5f-1,200},.24f,c,step-4);
-                label(std::to_string(counts[t]),{x+step*.5f-1,189},.31f,white,step-4);
+                float x=125+(i+.5f)*step;
+                label(tierShort(t),{x,194},.25f,tierColor(t),step-2);
+                label(std::to_string(counts[t]),{x,181},.34f,white,step-2);
             }
+            label(fmt::format("L* {:.2f}     Linked {:.2f}",s.lstar,s.linked),{CX,165},.29f,gold);
         } else {
-            panel(122,183,316,25,dark);
-            label("Analyze a run to see its timing windows",{CX,195},.32f,muted,304);
+            label(s.last.inputs.empty()?"Play the level or choose a macro.":"Ready to analyze your run.",
+                {CX,198},.38f,white,300);
+            label("Frame windows will appear here.",{CX,179},.31f,gold);
         }
-        tile(m_menu,resume?"Continue analysis":"Analyze",199,160,154,31,
-            [this]{run(toggleAnalysis);},{43,97,99,255},white,.47f);
-        tile(m_menu,"Replay",361,160,154,31,[this]{run(togglePlayback);},blue,white,.47f);
-        label(editor?"Editor":"Inspect the run",{122,132},.29f,mint,200,0);
-        if (editor) {
-            tile(m_menu,"Update windows",199,111,154,24,[this]{run(reanalyze);},dark,white);
-            tile(m_menu,"Undo repair",361,111,154,24,[]{restoreMacro();},dark,white);
-        } else {
-            tile(m_menu,"Frame Gaps",199,111,154,24,[this]{run(framegapsReplay);},dark,{203,223,232});
-            tile(m_menu,"Pathfinder",361,111,154,24,[this]{run(pathfinder);},dark,{157,210,207});
-        }
-        label(editor?"Analysis tools":"Tools and export",{122,87},.29f,mint,200,0);
-        tile(m_menu,editor?"Clicks":"Optimize",172,67,100,22,[this]{
-            if(inEditor()) { s_tab=3; later(); } else run(optimizeMacro);
-        },dark,white,.32f);
-        tile(m_menu,"Report",280,67,100,22,[]{exportReport();},dark,white,.32f);
-        tile(m_menu,editor?"Bands":"Record video",388,67,100,22,[this]{
-            if(inEditor()) { s_tab=6; later(); } else run(recordVideo);
-        },dark,white,.32f);
-        panel(122,47,316,1,{64,75,89,255});
-        tile(m_menu,editor?"Macros":"Quick check",199,31,154,20,[this]{
-            if(inEditor()) { s_tab=1; later(); } else run(quickAnalysis);
-        },dark,muted,.30f);
-        tile(m_menu,"Geode settings",361,31,154,20,[]{openSettingsPopup(Mod::get());},dark,muted,.30f);
+        nativeButton(m_menu,resume?"Continue":"Analyze",204,139,139,34,[this]{run(toggleAnalysis);},green,.53f);
+        nativeButton(m_menu,"Replay",356,139,139,34,[this]{run(togglePlayback);},green,.53f);
+        nativeButton(m_menu,editor?"Update windows":"Frame Gaps",204,100,139,30,[this]{
+            if(inEditor()) run(reanalyze); else run(framegapsReplay);
+        },blue,.42f);
+        nativeButton(m_menu,editor?"Undo repair":"Pathfinder",356,100,139,30,[this]{
+            if(inEditor()) restoreMacro(); else run(pathfinder);
+        },blue,.42f);
+        nativeButton(m_menu,editor?"Clicks":"Optimize",179,65,94,25,[this]{
+            if(inEditor()) {s_tab=3;later();} else run(optimizeMacro);
+        },brown,.34f);
+        nativeButton(m_menu,"Report",280,65,94,25,[]{exportReport();},brown,.34f);
+        nativeButton(m_menu,editor?"Bands":"Record video",381,65,94,25,[this]{
+            if(inEditor()) {s_tab=6;later();} else run(recordVideo);
+        },brown,.34f);
+        nativeButton(m_menu,editor?"Macros":"Quick check",204,33,139,24,[this]{
+            if(inEditor()) {s_tab=1;later();} else run(quickAnalysis);
+        },brown,.32f);
+        nativeButton(m_menu,"Mod settings",356,33,139,24,[]{openSettingsPopup(Mod::get());},brown,.32f);
     }
 
     void refreshMacros() {
@@ -274,11 +261,11 @@ class MenuPopup : public Popup {
             m_rows->addChild(back);
             auto name = utf(f.path.stem());
             if (name.ends_with(".gdr") || name.ends_with(".mhr")) name.resize(name.size() - 4);
-            text(name, {122.f, y + 7.f}, 0.42f, {240,244,248}, 250.f);
-            auto badge = CCLayerColor::create({61,71,86, 255}, 32.f, 11.f);
+            text(name, {122.f, y + 7.f}, 0.42f, {255,255,255}, 250.f);
+            auto badge = CCLayerColor::create({68,39,22, 215}, 32.f, 11.f);
             badge->setPosition({122.f, y - 13.f});
             m_rows->addChild(badge);
-            auto type = text(f.type, {138.f, y - 7.5f}, 0.25f, {240,244,248}, 28.f);
+            auto type = text(f.type, {138.f, y - 7.5f}, 0.25f, {255,255,255}, 28.f);
             type->setAnchorPoint({0.5f, 0.5f});
             text(fmt::format("{}  -  {}  -  {}", f.source, f.date,
                 f.size < 1024 ? std::string("<1 KB") : fmt::format("{} KB", f.size / 1024)),
@@ -291,7 +278,7 @@ class MenuPopup : public Popup {
         text(m_scanning ? std::string("Searching...") : fmt::format("{} macros", shown.size()),
             {118.f, 27.f}, 0.55f, {169,179,191}, 55.f, "chatFont.fnt");
         button(menu, "<", {188.f, 27.f}, 22.f, [this] { if (m_macroPage) --m_macroPage; later(); });
-        text(fmt::format("{}/{}", m_macroPage + 1, pages), {204.f, 27.f}, 0.32f, {240,244,248}, 30.f);
+        text(fmt::format("{}/{}", m_macroPage + 1, pages), {204.f, 27.f}, 0.32f, {255,255,255}, 30.f);
         button(menu, ">", {248.f, 27.f}, 22.f, [this] { ++m_macroPage; later(); });
         button(menu, "Refresh", {292.f, 27.f}, 48.f, [this] { refreshMacros(); later(); }, "GJ_button_04.png");
         button(menu, "Mine", {344.f, 27.f}, 40.f, [this] { forgetImport(); m_inUse.clear(); later(); }, "GJ_button_04.png");
@@ -310,10 +297,10 @@ class MenuPopup : public Popup {
         constexpr size_t ROWS = 6;
         size_t pages = (list.size() + ROWS - 1) / ROWS;
         m_clickPage = std::min(m_clickPage, pages - 1);
-        label("Route = path changes    Keep = hold prior    Hold = tap fails    Length = tap changes path", {CX, 242.f}, 0.3f, {183,201,214});
+        label("Route = path changes    Keep = hold prior    Hold = tap fails    Length = tap changes path", {CX, 242.f}, 0.3f, {245,235,215});
         float const x[] = {140.f, 190.f, 245.f, 300.f, 345.f, 405.f};
         char const* head[] = {"At", "Input", "Window", "Early", "Late", "Check"};
-        for (int c = 0; c < 6; ++c) label(head[c], {x[c], 222.f}, 0.32f, {157,210,207}, 50.f);
+        for (int c = 0; c < 6; ++c) label(head[c], {x[c], 222.f}, 0.32f, {255,225,125}, 50.f);
         for (size_t row = 0; row < ROWS; ++row) {
             size_t i = m_clickPage * ROWS + row;
             if (i >= list.size()) break;
@@ -324,7 +311,7 @@ class MenuPopup : public Popup {
             std::string detail = r.shift != 0 ? fmt::format("Moved {:+.3g}f", r.shift) : r.chainLo >= 0
                 ? fmt::format("Next {:.3g}-{:.3g}f", r.chainLo, r.chainHi) : "";
             if (!r.stale && !detail.empty())
-                label(detail, {284.f, y-10.f}, .23f, {183,201,214}, 145.f);
+                label(detail, {284.f, y-10.f}, .23f, {245,235,215}, 145.f);
             auto traits = r.traits();
             if (!traits.empty()) label(traits, {400.f,y-10.f}, .25f, {155,216,195}, 82.f);
             std::string cells[] = {fmt::format("{:.1f}%", state().end > 0 ? r.time * 100.0 / state().end : 0.0),
@@ -334,7 +321,7 @@ class MenuPopup : public Popup {
             for (int c = 0; c < 6; ++c) label(cells[c], {x[c], y}, 0.3f, color, c == 5 ? 70.f : 48.f);
         }
         button(m_menu, "<", {130.f, 30.f}, 26.f, [this] { if (m_clickPage) --m_clickPage; later(); });
-        label(fmt::format("{}/{}", m_clickPage + 1, pages), {170.f, 30.f}, 0.32f, {240,244,248}, 40.f);
+        label(fmt::format("{}/{}", m_clickPage + 1, pages), {170.f, 30.f}, 0.32f, {255,255,255}, 40.f);
         button(m_menu, ">", {210.f, 30.f}, 26.f, [this] { ++m_clickPage; later(); });
         button(m_menu, m_byDifficulty ? "Sort: hardest" : "Sort: order", {370.f, 30.f}, 120.f,
             [this] { m_byDifficulty = !m_byDifficulty; m_clickPage = 0; later(); }, "GJ_button_04.png");
@@ -377,13 +364,13 @@ class MenuPopup : public Popup {
         }
         if (rows.empty()) {
             label("Play a few attempts after analyzing", {CX, 145.f}, 0.45f);
-            label("(each click needs at least 5 tries)", {CX, 120.f}, 0.35f, {183,201,214});
+            label("(each click needs at least 5 tries)", {CX, 120.f}, 0.35f, {245,235,215});
             return;
         }
         double bias = sum / samples;
         label(fmt::format("You click {:.2f}f {} on average", std::abs(bias), bias > 0 ? "late" : "early"), {CX, 232.f}, 0.45f);
         label(fmt::format("About {:.0f} attempts to pass {} tracked clicks", std::min(1.0 / all, 1e12), rows.size()),
-            {CX, 205.f}, 0.35f, {183,201,214});
+            {CX, 205.f}, 0.35f, {245,235,215});
         label("Practice these first", {CX, 175.f}, 0.45f);
         std::sort(rows.begin(), rows.end(), [](Row const& a, Row const& b) { return a.chance < b.chance; });
         for (size_t i = 0; i < std::min<size_t>(rows.size(), 5); ++i) {
@@ -414,7 +401,7 @@ class MenuPopup : public Popup {
         std::string head[] = {"Mode", "Clicks", "Average", "Hardest", fmt::format("<={}F windows",limit)};
         label(fmt::format("Frame perfect limit in Window Search  -  {} frames or fewer",limit),
               {CX,25.f},.29f,{179,192,203},312.f);
-        for (int c = 0; c < 5; ++c) label(head[c], {x[c], 232.f}, 0.33f, {157,210,207}, c==4 ? 97.f : 51.f);
+        for (int c = 0; c < 5; ++c) label(head[c], {x[c], 232.f}, 0.33f, {255,225,125}, c==4 ? 97.f : 51.f);
         int row = 0;
         for (int i = 0; i < 8; ++i) {
             auto const& m = sum[i];
@@ -434,13 +421,13 @@ class MenuPopup : public Popup {
         constexpr size_t ROWS = 7;
         size_t pages = (list.size() + ROWS - 1) / ROWS;
         m_analysisPage = std::min(m_analysisPage, pages - 1);
-        label("Load one into this level (or a copy of it)", {CX, 240.f}, 0.33f, {183,201,214});
+        label("Load one into this level (or a copy of it)", {CX, 240.f}, 0.33f, {245,235,215});
         for (size_t row = 0; row < ROWS && m_analysisPage * ROWS + row < list.size(); ++row) {
             auto path = list[m_analysisPage * ROWS + row];
             auto name = utf(path.stem());
             if (auto cut = name.rfind(' '); cut != std::string::npos) name.resize(cut); // sin la marca de tiempo
             float y = 214.f - row * 25.f;
-            label(fmt::format("{}. {}", m_analysisPage * ROWS + row + 1, name), {122.f, y}, 0.4f, {240,244,248}, 250.f, 0.f);
+            label(fmt::format("{}. {}", m_analysisPage * ROWS + row + 1, name), {122.f, y}, 0.4f, {255,255,255}, 250.f, 0.f);
             button(m_menu, "Load", {415.f, y}, 48.f, [path] {
                 Notification::create(useAnalysis(path) ? "Analysis loaded" : "Could not load it", NotificationIcon::Info)->show();
             });
@@ -503,7 +490,7 @@ class MenuPopup : public Popup {
             }, "GJ_button_06.png");
         }
         button(m_menu, "Add band", {220.f, 24.f}, 80.f, [this] {
-            if (tiers() < 12) bands().push_back({12, 14, {240,244,248}, true, ""});
+            if (tiers() < 12) bands().push_back({12, 14, {255,255,255}, true, ""});
             changed();
         });
         button(m_menu, "Reset", {340.f, 24.f}, 70.f, [this] { resetBands(); changed(); }, "GJ_button_04.png");
@@ -540,7 +527,7 @@ class MenuPopup : public Popup {
         size_t pages = sections.size();
         sections.push_back(std::size(OPTIONS));
         if (m_categories) {
-            label("Choose a settings category", {CX, 235.f}, .39f, {157,210,207});
+            label("Choose a settings category", {CX, 235.f}, .39f, {255,225,125});
             for (size_t k = 0; k < pages; ++k) {
                 float x = k % 2 == 0 ? 199.f : 361.f;
                 float y = 205.f - 31.f * static_cast<float>(k / 2);
@@ -550,15 +537,15 @@ class MenuPopup : public Popup {
                     later();
                 }, k < 4 ? "GJ_button_01.png" : "GJ_button_04.png");
             }
-            label("Tap ! next to a setting for help", {CX, 24.f}, .3f, {186,209,214});
+            label("Tap ! next to a setting for help", {CX, 24.f}, .3f, {245,235,215});
             return;
         }
         m_optPage = std::min(m_optPage, pages - 1);
-        label(OPTIONS[sections[m_optPage]].section, {CX,235.f}, .42f, {157,210,207});
+        label(OPTIONS[sections[m_optPage]].section, {CX,235.f}, .42f, {255,225,125});
         for (size_t i = sections[m_optPage]; i < sections[m_optPage+1]; ++i) {
             Opt const& o = OPTIONS[i];
             float y = 207.f - static_cast<float>(i - sections[m_optPage]) * 24.f;
-            label(o.label, {120.f, y}, 0.33f, {240,244,248}, 170.f, 0.f);
+            label(o.label, {120.f, y}, 0.33f, {255,255,255}, 170.f, 0.f);
             button(m_menu, "!", {432.f, y}, 20.f, [&o] { FLAlertLayer::create(o.label, o.help, "OK")->show(); },
                 "GJ_button_02.png");
             if (o.type == 'b') {
@@ -573,7 +560,7 @@ class MenuPopup : public Popup {
                 auto value = o.type == 'i' ? std::to_string(Mod::get()->getSettingValue<int64_t>(o.key))
                                            : fmt::format("{:.4g}", Mod::get()->getSettingValue<double>(o.key));
                 button(m_menu, "-", {335.f, y}, 20.f, [this, &o] { change(o, -1); });
-                label(value, {370.f, y}, 0.35f, {183,220,223}, 44.f);
+                label(value, {370.f, y}, 0.35f, {255,235,164}, 44.f);
                 button(m_menu, "+", {405.f, y}, 20.f, [this, &o] { change(o, 1); });
             }
         }

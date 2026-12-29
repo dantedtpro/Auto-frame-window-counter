@@ -448,7 +448,7 @@ static void launch() {
         auto insertEdge=[&](double tick,bool down) {
             auto at=std::upper_bound(s.queue.begin(),s.queue.end(),tick,
                 [](double value,Input const& edge){return value<edge.time;});
-            s.queue.insert(at,Input{tick,1,true,down});
+            s.queue.insert(at,Input{tick,1,probe.p1,down});
         };
         insertEdge(probe.press,true);
         insertEdge(probe.release,false);
@@ -756,6 +756,7 @@ void toggleAnalysis() {
     if (busy()) return stopBusy("Cancelled");
     auto layer = activeLayer();
     if (!canStart(layer)) return;
+    s.probeBoth=layer->m_level->m_twoPlayerMode;
     save(layer->m_level, s.macro);
     s.baseDiv = subDivision();
     s.div = 1;
@@ -920,6 +921,10 @@ void togglePlayback() {
     auto& s = state();
     if (busy()) return stopBusy("Stopped");
     if (!canStart(activeLayer())) return;
+    if(s.wantProjection && gaps::identity(s.macro)!=s.gapKey) {
+        if(!s.analyzed.inputs.empty() && gaps::identity(s.analyzed)==s.gapKey) s.macro=s.analyzed;
+        else return notify("Run Analyze for this macro first");
+    }
     s.queue = s.macro.inputs;
     s.framegaps = s.projection = s.wantProjection;
     s.wantProjection = false;
@@ -935,7 +940,8 @@ void stepBusy(GJBaseGameLayer* layer) {
     auto& s = state();
     if (s.mode == Mode::Play) {
         bool finished=s.completed || (s.macro.end>0 && s.tick>=s.macro.end);
-        if (finished && !s.dead && !s.projection && !s.proj.empty() && PlayLayer::get() &&
+        if (finished && !s.dead && !s.projection && !s.gapSpans.empty() && PlayLayer::get() &&
+            gaps::identity(s.macro)==s.gapKey &&
             Mod::get()->getSettingValue<bool>("projections-in-replay")) {
             clearReplayHUD(layer);
             s.framegaps=s.projection=true;
@@ -983,8 +989,15 @@ void stepBusy(GJBaseGameLayer* layer) {
     if (s.phase == 5) { // termino la pasada de referencia
         s.referenceThrough=died ? -1 : std::min(s.trialEnd,s.tick);
         s.phase = 0;
-        if (!s.temporary && !inEditor() && !died)
-            s.probes = plan::probes(s.macro.inputs, s.macro.end - (s.macro.completed ? 0 : 1));
+        if (!s.temporary && !inEditor() && !died) {
+            int end=s.macro.end-(s.macro.completed?0:1);
+            s.probes=plan::probes(s.macro.inputs,end);
+            if(s.probeBoth) {
+                auto more=plan::probes(s.macro.inputs,end,false);
+                s.probes.insert(s.probes.end(),more.begin(),more.end());
+                std::stable_sort(s.probes.begin(),s.probes.end(),[](auto const& a, auto const& b){return a.press<b.press;});
+            }
+        }
         s.measured.clear();
         if (!prepare()) return finish(layer);
         s.clickAt = std::chrono::steady_clock::now();

@@ -14,7 +14,7 @@ static uint64_t runId(Run const& run) {
                           static_cast<int64_t>(in.p1 * 2 + in.down)})
             h = (h ^ static_cast<uint64_t>(v)) * 1099511628211ull;
     auto mod = Mod::get();
-    auto text = fmt::format("v1292|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", measureLimit(), mod->getSettingValue<std::string>("precision"),
+    auto text = fmt::format("v1310|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", measureLimit(), mod->getSettingValue<std::string>("precision"),
         mod->getSettingValue<std::string>("subframe"), mod->getSettingValue<double>("cbf-up-to"),
         mod->getSettingValue<int64_t>("survive-frames"), mod->getSettingValue<int64_t>("margin-frames"),
         mod->getSettingValue<std::string>("release-mode"), mod->getSettingValue<bool>("until-next"),
@@ -24,7 +24,7 @@ static uint64_t runId(Run const& run) {
 }
 
 static fs::path resumePath(GJGameLevel* level) {
-    return saveDir() / fmt::format("resume-{}-{}.json", level->m_levelID.value(), std::string(level->m_levelName).size());
+    return saveDir() / fmt::format("resume-{}-{}.json", level->m_levelID.value(), gaps::nameKey(std::string(level->m_levelName)));
 }
 
 static bool write(fs::path const& path, matjson::Value const& root) {

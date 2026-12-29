@@ -93,10 +93,10 @@ inline double shorterRelease(double press, double release, int div) {
     double tap = press + (release-press > 1. ? 1. : 1./std::max(1,div));
     return tap + 1.e-7 < release ? tap : 0.;
 }
-struct Probe { int press, release, until; };
-// Only insert a tap when P1's jump button is free. Vary the hold on longer gaps.
+struct Probe { int press, release, until; bool p1=true; };
+// Only insert a tap when the selected player's jump button is free. Vary the hold on longer gaps.
 template<class Inputs>
-std::vector<Probe> probes(Inputs const& inputs, int end) {
+std::vector<Probe> probes(Inputs const& inputs, int end,bool p1=true) {
     std::vector<Probe> out;
     int start = 1;
     auto gap = [&](int stop) {
@@ -106,13 +106,13 @@ std::vector<Probe> probes(Inputs const& inputs, int end) {
         for (int i = 0; i < n; ++i) {
             int press = start + 1 + static_cast<int>((length - 9.0) * i / (n - 1));
             int until = std::min(end, stop + 60);
-            out.push_back({press, press + 4, until});
+            out.push_back({press, press + 4, until,p1});
             if (i % 3 == 1 && press + 32 < stop)
-                out.push_back({press, press + 32, until});
+                out.push_back({press, press + 32, until,p1});
         }
     };
     for (auto const& in : inputs) {
-        if (!in.p1 || in.button != 1) continue;
+        if (in.p1!=p1 || in.button != 1) continue;
         int tick = static_cast<int>(in.time);
         if (in.down) {
             gap(std::min(tick, end));

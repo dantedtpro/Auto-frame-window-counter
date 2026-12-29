@@ -11,6 +11,7 @@ namespace afw {
 void projClear() {
     auto& s = state();
     s.gapReferenceSafe = false;
+    s.gapKey=0;
     s.gapMap.clear();
     s.gapSpans.clear();
     s.gapTrial.clear();
@@ -47,7 +48,7 @@ void projTick(GJBaseGameLayer* layer) {
         bool dual = layer->m_gameState.m_isDualMode && layer->m_player2;
         for (int i = 0; i < (dual ? 2 : 1); ++i) {
             auto b = boxOf(i ? layer->m_player2 : layer->m_player1);
-            s.gapTrail.push_back({b,s.tick,i});
+            s.gapTrail.push_back({b,s.tick,i,(i?layer->m_player2:layer->m_player1)->m_wasTeleported});
         }
         return;
     }
@@ -61,16 +62,19 @@ void projTick(GJBaseGameLayer* layer) {
         if (s.refLift.size() <= t) s.refLift.resize(t + 1, 0.f);
         s.refLift[t] = lift(layer->m_player1);
         if (s.temporary) return;
-        s.gapTrial.push_back({boxOf(layer->m_player1),s.tick,0});
+        s.gapTrial.push_back({boxOf(layer->m_player1),s.tick,0,layer->m_player1->m_wasTeleported});
         if (layer->m_gameState.m_isDualMode && layer->m_player2)
-            s.gapTrial.push_back({boxOf(layer->m_player2),s.tick,1});
+            s.gapTrial.push_back({boxOf(layer->m_player2),s.tick,1,layer->m_player2->m_wasTeleported});
     } else {
         if (t < s.refPos.size() && std::abs(pos.y - s.refPos[t].y) >= .5f)
             s.trial.push_back({s.tick, pos.y});
         bool dual = layer->m_gameState.m_isDualMode && layer->m_player2;
-        if (!s.gapReferenceSafe || dual || t >= s.refPos.size() || pos.x != s.refPos[t].x || pos.y != s.refPos[t].y)
-            s.gapTrial.push_back({boxOf(layer->m_player1),s.tick,0});
-        if (dual) s.gapTrial.push_back({boxOf(layer->m_player2),s.tick,1});
+        auto box=boxOf(layer->m_player1);
+        if (!s.gapReferenceSafe || dual || t >= s.refPos.size() || t>=s.refHalf.size() ||
+            pos.x != s.refPos[t].x || pos.y != s.refPos[t].y ||
+            box.h!=2*s.refHalf[t] || box.w!=box.h)
+            s.gapTrial.push_back({box,s.tick,0,layer->m_player1->m_wasTeleported});
+        if (dual) s.gapTrial.push_back({boxOf(layer->m_player2),s.tick,1,layer->m_player2->m_wasTeleported});
     }
 }
 
@@ -94,7 +98,7 @@ void projEnd(bool survived) {
 }
 
 static std::filesystem::path projPath(GJGameLevel* level) {
-    return saveDir() / fmt::format("proj3-{}-{}.bin", level->m_levelID.value(), std::string(level->m_levelName).size());
+    return saveDir() / fmt::format("proj4-{}-{}.bin", level->m_levelID.value(), gaps::nameKey(std::string(level->m_levelName)));
 }
 
 // Keep the two legacy percentile slots for binary compatibility.
@@ -117,7 +121,10 @@ void projBuild(GJGameLevel* level) {
     std::memcpy(bytes.data(), s.proj.data(), bytes.size());
     // Keep the old format readable. Bind the sidecar to the exact projection bytes.
     (void) utils::file::writeBinary(utf(projPath(level)), bytes);
-    auto offset = bytes.size();
+    s.gapKey=gaps::identity(s.macro);
+    auto offset = bytes.size()+sizeof(s.gapKey);
+    bytes.resize(offset);
+    std::memcpy(bytes.data()+offset-sizeof(s.gapKey),&s.gapKey,sizeof(s.gapKey));
     bytes.resize(offset + s.gapSpans.size() * sizeof(gaps::Span));
     if (!s.gapSpans.empty())
         std::memcpy(bytes.data() + offset, s.gapSpans.data(), bytes.size() - offset);
@@ -133,12 +140,19 @@ void projLoad(GJGameLevel* level) {
     auto extra = utils::file::readBinary(utf(projPath(level).replace_extension(".gaps")));
     if (extra) {
         auto data = extra.unwrap();
-        if (data.size() > bytes.size() && (data.size() - bytes.size()) % sizeof(gaps::Span) == 0 &&
+        auto offset=bytes.size()+sizeof(state().gapKey);
+        if (data.size() > offset && (data.size() - offset) % sizeof(gaps::Span) == 0 &&
             std::memcmp(data.data(), bytes.data(), bytes.size()) == 0) {
-            state().gapSpans.resize((data.size() - bytes.size()) / sizeof(gaps::Span));
-            std::memcpy(state().gapSpans.data(), data.data() + bytes.size(), data.size() - bytes.size());
+            std::memcpy(&state().gapKey,data.data()+bytes.size(),sizeof(state().gapKey));
+            state().gapSpans.resize((data.size() - offset) / sizeof(gaps::Span));
+            std::memcpy(state().gapSpans.data(), data.data() + offset, data.size() - offset);
         }
     }
+    auto& spans=state().gapSpans;
+    if(std::any_of(spans.begin(),spans.end(),[](gaps::Span const& r){
+        return r.x<=-11000000 || r.x>=11000000 || r.safe<0 || r.safe>3 ||
+            !std::isfinite(r.low) || !std::isfinite(r.high) || r.high<=r.low;
+    })) spans.clear();
     state().proj.resize(bytes.size() / sizeof(State::Slice));
     std::memcpy(state().proj.data(), bytes.data(), state().proj.size() * sizeof(State::Slice));
 }
@@ -280,14 +294,6 @@ void buildGaps(CCNode* root) {
     auto& s = state();
     auto red = Tiles::make(root, 0, {0.93f, .09f, .09f, .70f});
     red->rect(-10000000.f, -10000000.f, 20000000.f, 20000000.f);
-    bool fallback = s.gapSpans.empty();
-    if (fallback) { // pre-1.23 cache: only the surviving envelope is known
-        gaps::Map legacy;
-        for (auto const& a : s.proj)
-            if (a.x > 0) legacy.add({a.x - a.half, a.min - a.half, 2*a.half, a.max-a.min+2*a.half}, true);
-        s.gapSpans = legacy.finish();
-        // Discard this approximation once the mesh has been built.
-    }
     struct Batch { Tiles *safe, *edge, *failed; };
     std::unordered_map<int, Batch> chunks[2];
     gaps::contours(s.gapSpans, [&](gaps::Span const& a, gaps::Range l, gaps::Range r) {
@@ -308,7 +314,6 @@ void buildGaps(CCNode* root) {
             batch.failed->band(x,x+1,l,r);
         }
     });
-    if (fallback) s.gapSpans.clear();
     auto front = CCDrawNode::create();
     front->setID("front");
     root->addChild(front, 6);
@@ -453,7 +458,7 @@ void projFrame(GJBaseGameLayer* layer) {
 void framegapsReplay() {
     auto& s = state();
     if (busy() || !PlayLayer::get()) return;
-    if (s.proj.empty()) return Notification::create("Analyze the level first", NotificationIcon::Info)->show();
+    if (s.gapSpans.empty()) return Notification::create("Run a full analysis for Frame Gaps", NotificationIcon::Info)->show();
     s.wantProjection = true;
     togglePlayback();
     s.wantProjection = false;

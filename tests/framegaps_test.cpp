@@ -72,4 +72,31 @@ int main() {
     for(auto r:both) {++kinds[r.safe]; dual.restore(r);}
     assert(kinds[1]==3 && kinds[2]==3 && kinds[3]==3);
     assert(dual.finish().size()==9);
+
+    // Fast movement of a small hitbox must fill the swept corridor,
+    // except when a portal explicitly breaks continuity.
+    Sample small{{0,0,2,2},30,0}, fast{{7,7,2,2},31,0};
+    m.add(small.box,true);
+    m.sweep(small,fast,true);
+    v=m.finish();
+    assert(v.size()==9 && v[4].low==2.5f && v[4].high==6.5f);
+    fast.teleport=true;
+    m.add(small.box,true);
+    m.sweep(small,fast,true);
+    assert(m.finish().size()==4);
+    m.add(small.box,true);
+    m.sweep(small,{{0,7,2,2},31,0},true);
+    v=m.finish();
+    assert(v.size()==2 && v[0].low==0 && v[0].high==9);
+    std::vector<Span> fork{{0,0,4,1},{1,0,1,1},{1,2,4,1},{1,1,3,3}};
+    contours(fork,[](Span a,Range l,Range r){
+        if(a.x==0) assert(r.low==0 && r.high==4);
+        if(a.safe==3) assert(l.low==1 && l.high==3);
+    });
+    struct Command {double time;int button;bool p1,down;};
+    struct Stream {int end;std::vector<Command> inputs;};
+    Stream stream{150,{{15,1,true,true},{29,1,true,false}}};
+    auto id=identity(stream);
+    stream.inputs[1].time+=.125;
+    assert(id!=identity(stream) && nameKey("ABC")!=nameKey("BCA"));
 }

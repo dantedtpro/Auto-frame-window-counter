@@ -127,4 +127,22 @@ int main(){
         stalled.failed(300,false);
     }
     assert(recovered);
+
+    int total=0, maxTrials=0;
+    for(int air=0;air<2;++air) for(int lead=5;lead<=185;lead+=4) {
+        Planner test;
+        assert(test.accept({}));
+        test.failed(300,air);
+        bool found=false;
+        while(test.trials<1600 && test.next()) {
+            ++test.trials;
+            if(std::abs(test.current.front()-(300-lead))<=2) {found=true;break;}
+            test.failed(300,air);
+        }
+        assert(found);
+        total+=test.trials;
+        maxTrials=std::max(maxTrials,test.trials);
+    }
+    std::cout<<"92 five-tick targets: "<<total<<" trials, max "<<maxTrials<<std::endl;
+    assert(total<4000 && maxTrials<100);
 }

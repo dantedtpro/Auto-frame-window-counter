@@ -2,11 +2,31 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <bit>
+#include <cstdint>
+#include <string_view>
 #include <cstddef>
 #include <unordered_map>
 #include <vector>
 
 namespace afw::gaps {
+// Do not display a map for a different input stream. Position metadata
+// is filled by replay and must not change the identity.
+template<class Run> std::uint64_t identity(Run const& run) {
+    std::uint64_t id=1469598103934665603ULL;
+    auto add=[&](std::uint64_t value){id=(id^value)*1099511628211ULL;};
+    add(run.end);
+    for(auto const& edge:run.inputs) {
+        add(std::bit_cast<std::uint64_t>(double(edge.time)));
+        add(std::uint64_t(edge.button)*4+2*edge.p1+edge.down);
+    }
+    return id;
+}
+inline std::uint64_t nameKey(std::string_view name) {
+    std::uint64_t id=1469598103934665603ULL;
+    for(unsigned char c:name) id=(id^c)*1099511628211ULL;
+    return id;
+}
 struct Box { float x, y, w, h; };
 // Draw only the parts of a past hitbox outside the current player(s).
 template<class Emit>
@@ -22,7 +42,7 @@ void outside(Box b, Box const* players, int count, Emit const& emit) {
     if (u < b.y+b.h) outside({l,u,r-l,b.y+b.h-u},players+1,count-1,emit);
 }
 
-struct Sample { Box box; int tick, player; };
+struct Sample { Box box; int tick, player; bool teleport=false; };
 struct Range { float low, high; };
 struct Band { float x, end; Range l,r; };
 // Split a sloping strip at all four sides of a hitbox, retaining its slope.
@@ -100,24 +120,37 @@ void contours(std::vector<Span>& spans, Draw draw) {
         if (a.x != b.x) return a.x < b.x;
         return a.low < b.low;
     });
-    for (std::size_t i = 0; i < spans.size(); ++i) {
-        auto const& a = spans[i];
-        auto side = [&](int direction) {
-            Range edge{a.low, a.high};
-            auto j = static_cast<std::ptrdiff_t>(i) + direction;
-            for (; j >= 0 && static_cast<std::size_t>(j) < spans.size(); j += direction) {
-                auto const& b = spans[j];
-                if (b.x == a.x) continue;
-                if (b.x != a.x + direction) break;
-                if (a.safe != b.safe || a.high <= b.low || b.high <= a.low) continue;
-                // Smooth each boundary independently at splits and merges.
-                if (std::abs(a.low - b.low) <= 3.f) edge.low = (a.low + b.low) * .5f;
-                if (std::abs(a.high - b.high) <= 3.f) edge.high = (a.high + b.high) * .5f;
+    // Match both ends of each edge symmetrically. At a fork the lower
+    // and upper boundaries may belong to different children.
+    auto closest=[&](std::size_t i,int dir,bool upper) {
+        auto const& a=spans[i];
+        auto best=spans.size();
+        float distance=3.00001f;
+        for(auto j=std::ptrdiff_t(i)+dir;j>=0 && std::size_t(j)<spans.size();j+=dir) {
+            auto const& b=spans[j];
+            if(b.x==a.x) continue;
+            if(b.x!=a.x+dir) break;
+            if(a.safe!=b.safe || a.high<=b.low || b.high<=a.low) continue;
+            float d=std::abs(upper?a.high-b.high:a.low-b.low);
+            if(d<distance) {best=std::size_t(j);distance=d;}
+            else if(d==distance) best=spans.size();
+        }
+        return best;
+    };
+    for(std::size_t i=0;i<spans.size();++i) {
+        auto const& a=spans[i];
+        auto side=[&](int dir) {
+            Range r{a.low,a.high};
+            for(bool upper:{false,true}) {
+                auto j=closest(i,dir,upper);
+                if(j==spans.size() || closest(j,-dir,upper)!=i) continue;
+                auto const& b=spans[j];
+                if(upper) r.high=(a.high+b.high)*.5f;
+                else r.low=(a.low+b.low)*.5f;
             }
-            if(edge.high<edge.low) return Range{a.low,a.high};
-            return edge;
+            return r.high>=r.low?r:Range{a.low,a.high};
         };
-        draw(a, side(-1), side(1));
+        draw(a,side(-1),side(1));
     }
 }
 
@@ -145,18 +178,29 @@ struct Map {
     void sweep(Sample a,Sample b,bool survived) {
         add(b.box,survived);
         auto u=a.box,v=b.box;
-        if (b.tick!=a.tick+1 || a.player!=b.player || u.w!=v.w || u.h!=v.h ||
-            !valid(v) || !valid(u) || u.x==v.x || u.y==v.y ||
+        if (b.teleport || b.tick!=a.tick+1 || a.player!=b.player ||
+            u.w!=v.w || u.h!=v.h || !valid(v) || !valid(u) ||
             std::abs(u.x-v.x)>=10 || std::abs(u.y-v.y)>=10) return;
         if(u.x>v.x) std::swap(u,v);
-        for(float offset:{0.f,u.w}) {
-            for(int x=first(u.x+offset);x<first(v.x+offset);++x) {
-                float t=std::clamp(((x+.5f-u.x)-offset)/(v.x-u.x),0.f,1.f);
-                float y=u.y+(v.y-u.y)*t;
+        float dx=v.x-u.x,dy=v.y-u.y;
+        if(dx<=u.w && std::abs(dy)<=u.h && (dx==0 || dy==0)) return;
+        // The two sampled boxes cover the middle if they overlap in Y.
+        // Otherwise integrate the full vertical interval at every column.
+        auto fill=[&](int begin,int end) {
+            for(int x=begin;x<end;++x) {
+                float offset=(x+.5f)-u.x;
+                float enter=dx==0?0.f:std::clamp((offset-u.w)/dx,0.f,1.f);
+                float leave=dx==0?1.f:std::clamp(offset/dx,0.f,1.f);
+                float y0=u.y+dy*enter, y1=u.y+dy*leave;
                 int base=x & ~(page-1);
                 auto& c=columns[base][x-base];
-                Column::merge(survived?c.safe:c.failed,{y,y+u.h});
+                Column::merge(survived?c.safe:c.failed,{std::min(y0,y1),std::max(y0,y1)+u.h});
             }
+        };
+        if(dx>=u.w || std::abs(dy)>u.h) fill(first(u.x),first(v.x+v.w));
+        else {
+            fill(first(u.x),first(v.x));
+            fill(first(u.x+u.w),first(v.x+v.w));
         }
     }
     std::vector<Span> finish() {

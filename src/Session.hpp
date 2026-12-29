@@ -154,6 +154,7 @@ struct State {
     std::vector<std::pair<int, float>> trial;
     std::vector<cocos2d::CCPoint> refPos;
     std::array<float, 512> mine{};                  // tus ultimas alturas
+    uint64_t gapKey=0;
     gaps::DualMap gapMap;
     std::vector<gaps::Span> gapSpans;
     std::vector<gaps::Sample> gapTrial, gapTrail;
@@ -176,6 +177,7 @@ struct State {
     double settle = 0;
     std::vector<plan::Probe> probes;
     size_t probeAt = 0;
+    bool probeBoth=false;
     int trialEnd = 0;
     trial::Cache cache;
     bool centeredRoute = false, retryRoute = false;

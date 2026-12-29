@@ -8,7 +8,9 @@ cpp='''#include <bits/stdc++.h>
 namespace afw {
 '''+h[h.index("struct Input"):h.index("struct Result")]+'''
 struct Result {double time,early,late;bool p1,down,stale;std::string tag;bool valid()const{return true;}};
+struct CheckpointObject;
 struct State {
+ CheckpointObject* loadedCheckpoint=nullptr;
  Run last,analyzed;
  std::vector<Input> queue;
  std::vector<Result> results;
@@ -26,6 +28,12 @@ struct Player {
  bool m_isOnGround=false,m_isShip=false,m_isDart=false,m_isSwing=false;float getPositionY(){return 3;}};
 int loaded=0, resets=0;
 struct PlayLayer {
+ struct List {
+    CheckpointObject* stored=nullptr;
+    int count(){return stored?1:0;}
+    void addObject(CheckpointObject* ptr){assert(!stored);stored=ptr;}
+    void removeObject(CheckpointObject* ptr){assert(stored==ptr);stored=nullptr;}
+ } checkpoints,*m_checkpointArray=&checkpoints;
  struct Level {bool m_twoPlayerMode=false;struct Id {int value(){return 1;}} m_levelID;} l,*m_level=&l;
  struct Game {bool m_isDualMode=false;} m_gameState;
  Player a,b,*m_player1=&a,*m_player2=&b;
@@ -42,7 +50,13 @@ namespace tc { struct PlayerState{
 struct Mod {static Mod* get(){static Mod mod;return &mod;} template<class T>T getSettingValue(const char*){return true;}};
 std::string result;
 void stopBusy(const char* msg){result=msg;}
-void restart(){s.tick=0;s.next=0;s.dead=s.completed=false;++resets;}
+int directLoads=0;
+void restart(){
+ auto pl=PlayLayer::get();
+ if(auto ptr=pl->checkpoints.stored) {
+    if(++directLoads%2) {pl->loadFromCheckpoint(ptr);s.loadedCheckpoint=ptr;}
+ }
+ s.tick=0;s.next=0;s.dead=s.completed=false;++resets;}
 namespace fmt {template<class...Args>std::string format(const char*,Args...){return "test.afw.json";}}
 namespace matjson {constexpr int NO_INDENTATION=0;}
 struct Json {std::string dump(int){return "native";}};
@@ -69,6 +83,7 @@ int main(){
     if(s.tick>=500) {s.completed=true; if(job.verify){assert(!job.anchorTick); ++full;}}
     stepRoute();
  }
+ assert(!pl->checkpoints.stored && directLoads>0 && loaded==directLoads);
  assert(full==2 && loaded>0 && written==1 && result.starts_with("Verified"));
  assert(std::filesystem::exists("importar/test.afw.json"));
  result.clear();
@@ -232,6 +247,33 @@ int main(){
  std::cout<<steps<<" updates, "<<resets-previousStarts<<" trials"<<std::endl;
  puts("Section timing reuse and alternate channel passed");
  puts("Separate P1/P2 search and timing, dash, slope, teleport and divergent dual passed");
+ result.clear();s.last={};pl->l.m_twoPlayerMode=false;pl->m_gameState.m_isDualMode=false;
+ int courseStart=resets, savedBefore=written;
+ startRouteSearch(pl);
+ int courseSteps=0;
+ int leads[]={61,95,34,76,121,53,20,86,113,48,99,37};
+ while(result.empty() && ++courseSteps<2000000) {
+    s.tick+=4;
+    while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick) ++s.next;
+    if(s.tick%240==0 && s.tick<=2880) {
+        int goal=s.tick-leads[s.tick/240-1];
+        bool hit=false;
+        for(auto e:s.queue) if(e.down && std::abs(e.time-goal)<=5) hit=true;
+        if(!hit) {s.dead=true; s.deathTick=s.tick;}
+    }
+    if(s.tick>=3080)s.completed=true;
+    stepRoute();
+ }
+ std::cout<<result<<" "<<courseSteps<<" updates, "<<resets-courseStart<<" trials"<<std::endl;
+ assert(written==savedBefore+1);
+ assert(resets-courseStart<800);
+ assert(route::human(job.planner.current));
+ for(int i=0;i<12;++i) {
+    bool centered=false;
+    for(auto const& e:s.queue)
+        if(e.down && std::abs(e.time-((i+1)*240-leads[i]))<=3) centered=true;
+    assert(centered);
+ }
  puts("Verified export, checkpoint, no timeout and inconsistent finish passed");
 }
 '''

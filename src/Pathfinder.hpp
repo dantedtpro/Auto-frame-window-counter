@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstddef>
 #include <set>
+#include <numeric>
 #include <vector>
 
 namespace afw::route {
@@ -126,7 +127,7 @@ struct Node {
     int stagnant=0;
     double load=0;
     int transition=-1;
-    int rewindIndex=0, reachedAt=0;
+    int rewindIndex=0, reachedAt=0, scan=0;
     // Prefer a comfortable entry before comparing recent input density.
     void measureLoad() {
         load=0;
@@ -155,7 +156,7 @@ struct Planner {
         int through;
     };
     std::deque<Rejected> rejected;
-    // Only cache a failed timing test replayed from zero. A later
+    // Only cache failures confirmed from zero on single-track runs. A later
     // suffix cannot change a collision that already occurred.
     void rejectPrefix(Events const& base,int tick) {
         auto end=std::upper_bound(base.begin(),base.end(),tick);
@@ -191,6 +192,42 @@ struct Planner {
     int parentTick=0, edit=-1, check=0, target=0, margin=0;
     bool flying=false;
     int trials=0, parentDepth=0, parentCursor=0;
+    int learned[2]{}, lastLead=0;
+    bool lastAir=false;
+    // The first sweep samples one point in every five-tick interval.
+    // A second pass tries holding through the collision. Wider sweeps
+    // and single-tick changes remain available after this pass.
+    bool explore(Node& n) {
+        int span=std::min(n.death-1,192);
+        int cells=(span+4)/5;
+        if(!cells) return false;
+        while(n.scan<2*cells+1) {
+            int k=n.scan++;
+            int lead=learned[n.airborne];
+            if(k) {
+                int slot=(k-1)%cells;
+                // A coprime step visits every cell once before repeating.
+                int stride=cells>13?13:41;
+                while(std::gcd(stride,cells)>1) ++stride;
+                lead=std::min(span,3+5*((slot*stride+(n.airborne?3:5))%cells));
+            }
+            if(lead<=0 || lead>span) continue;
+            int at=n.death-lead;
+            auto e=n.edges;
+            while(!e.empty() && e.back()>at-minEdge) e.pop_back();
+            int j=int(e.size());
+            e.push_back(at);
+            if(j%2==0 && k<=cells) {
+                int duration=n.airborne ? 12+(lead*7+at)%27 : 16+(at+lead*3)%19;
+                e.push_back(at+duration);
+            }
+            if(!accept(std::move(e))) continue;
+            edit=j; parentTick=n.death; parentDepth=0; parentCursor=80;
+            lastLead=lead;lastAir=n.airborne;
+            return true;
+        }
+        return false;
+    }
     static constexpr int width=28;
     bool accept(Events e) {
         if(blocked(e) || !human(e) || !visited.insert(e).second) return false;
@@ -248,6 +285,7 @@ struct Planner {
         return false;
     }
     bool next() {
+        lastLead=0;
         static constexpr int ground[]={30,44,18,56,10,68,24,36,5,80,14,50,96,62,21,115};
         static constexpr int flight[]={18,28,12,40,54,8,22,33,48,65,4,80,15,36,60,100};
         static constexpr int fine[]={-4,4,-9,9,-16,16,-25,25,-1,1,-2,2,-6,6,-12,12};
@@ -255,6 +293,16 @@ struct Planner {
         // sweeping single edges. This can clear two close obstacles even
         // if editing only the first still dies at the original collision.
         while(!beam.empty() || !fallback.empty()) {
+            // Spend most of the first pass on the furthest independent
+            // branch. Do not let a pile of same-death variants starve it.
+            if(!fallback.empty()) {
+                auto& n=fallback.back();
+                int age=trials-n.reachedAt;
+                if((age==0 && learned[n.airborne] && n.scan==0) ||
+                   (age>=4 && age%5!=2 && age%8!=3)) {
+                    if(explore(n)) return true;
+                }
+            }
             if(!fallback.empty() && (beam.empty() || (trials-fallback.back().reachedAt>=12 && trials%5==2))
                 && earlier(fallback.back())) return true;
             if(!fallback.empty() && (beam.empty() ||
@@ -327,6 +375,8 @@ struct Planner {
                     e.push_back(at+12+(at+int(e.size())*7+k*11)%25);
             }
             if(e[edit]>=parentTick) continue;
+            lastLead=edit%2==0 && e[edit]>0?parentTick-e[edit]:0;
+            lastAir=it->airborne;
             if(k<48 && !guide.empty() && !guided && resume(e)) {
                 --it->cursor;
                 guided=true;
@@ -339,6 +389,8 @@ struct Planner {
         return false;
     }
     void failed(int tick,bool air) {
+        if(edit>=0 && tick>=parentTick+48 && lastLead>0 && lastLead<=192)
+            learned[lastAir]=lastLead;
         if(edit<0 || tick<parentTick+36 || current.empty()) {
             int depth=(edit<0 || tick>=parentTick+8) ? 0 : parentDepth+1;
             if((!depth || (depth<=2 && parentCursor<24)) && (edit<0 || tick>=parentTick-8))

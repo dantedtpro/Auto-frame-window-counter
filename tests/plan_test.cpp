@@ -36,6 +36,9 @@ int main() {
     assert(first && mid && tail);
     assert(probes(std::vector<Input>{{1}}, 200).empty());
     assert(probes(std::vector<Input>{}, 240).size()>5);
+    auto two=probes(std::vector<Input>{{12,1,false,true},{185,1,false,false}},300,false);
+    assert(!two.empty());
+    for(auto p:two) assert(!p.p1 && p.press>185);
     auto changed=run;
     assert(lastChange(run,changed,70)==70);
     changed[0].time=156;

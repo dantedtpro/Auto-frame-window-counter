@@ -88,7 +88,7 @@ struct Job {
     route::Trend trend;
     int lastAnchor=0;
     int verify=0, finishTick=0, anchorTick=0, maxTick=0;
-    bool flat=false, checkpoints=false;
+    bool flat=false, checkpoints=false, fromStart=false;
     float best=0;
 } job;
 
@@ -150,17 +150,30 @@ void launchRoute(PlayLayer* pl) {
         for(auto i=common;i<p.current.size();++i)
             s.queue.push_back({double(p.current[i]),1,true,i%2==0});
     }
-    restart();
-    if(job.verify || !job.checkpoints) return;
+    if(job.verify || !job.checkpoints || job.fromStart) {
+        job.fromStart=false;
+        return restart();
+    }
     // Checkpoints can accelerate exploration only. The two final runs never use them.
     // Branches may have different prefixes at the same tick.
     auto& anchors=job.anchors;
     for(auto it=anchors.rbegin();it!=anchors.rend();++it) {
         if(job.tolerance.active() && it->tick>=job.tolerance.base[job.tolerance.index]-2) continue;
         if(!it->matches(s.queue) || (p.check && it->tick>=p.horizon())) continue;
-        s.resetting=true;
-        pl->loadFromCheckpoint(it->checkpoint);
-        s.resetting=false;
+        // Let resetLevel restore the matching snapshot in one pass. Never
+        // replace a checkpoint already owned by the player or another mod.
+        CheckpointObject* snapshot=it->checkpoint;
+        auto list=pl->m_checkpointArray;
+        bool direct=list && list->count()==0;
+        s.loadedCheckpoint=nullptr;
+        if(direct) list->addObject(snapshot);
+        restart();
+        if(direct) list->removeObject(snapshot);
+        if(s.loadedCheckpoint!=snapshot) {
+            s.resetting=true;
+            pl->loadFromCheckpoint(snapshot);
+            s.resetting=false;
+        }
         if(it->dual!=pl->m_gameState.m_isDualMode || !pl->m_player1 || !pl->m_player2 || !it->player[0].sameMode(pl->m_player1) ||
            (pl->m_gameState.m_isDualMode && !it->player[1].sameMode(pl->m_player2))) {
             job.anchors.clear();
@@ -174,6 +187,7 @@ void launchRoute(PlayLayer* pl) {
         s.next=it->prefix.size();
         return;
     }
+    restart();
 }
 
 void nextRoute(PlayLayer* pl) {
@@ -212,7 +226,11 @@ void checkTiming(PlayLayer* pl,bool rejected=false) {
         // Backtrack to the problem input, not the finish. Preserve the
         // remainder for nearby retimings before trying the other branches.
         p.push(p.current,p.current[t.index]+1,false,0);
-        for(int delta:{-6,6,-3,3,-1,1}) {
+        // Start on the side opposite the failing perturbation, leaving
+        // room for both neighbours instead of walking one tick at a time.
+        int direction=t.variant%2==0?1:-1;
+        for(int distance:{-1,1,-6,6,-3,3}) {
+            int delta=direction*distance;
             auto e=p.current;
             e[t.index]+=delta;
             if(route::human(e) && !p.visited.contains(e)) {
@@ -330,7 +348,9 @@ void stepRoute() {
     auto& t=job.tolerance;
     if(t.active()) {
         if(failed && job.anchorTick) {
-            job.anchors.clear();
+            // One failed perturbation does not invalidate all other branches.
+            // Confirm it from zero before eliminating a timing.
+            job.fromStart=true;
             return launchRoute(pl);
         }
         if(failed || (s.completed && s.tick<p.current[t.index])) {
@@ -354,7 +374,7 @@ void stepRoute() {
         if((!t.active() || s.tick<t.base[t.index]-2) &&
            !job.verify && !p.check && job.checkpoints && stable(a) &&
            (!dual || stable(pl->m_player2)) && s.next%2==0 &&
-           (nearPress || s.tick>=job.lastAnchor+96) &&
+           (nearPress || s.tick>=job.lastAnchor+(p.trials>1 && !t.active() && s.tick>=p.parentTick-192?48:96)) &&
            (!job.independent || std::count_if(s.queue.begin(),s.queue.begin()+s.next,[](auto const& e){return e.p1;})%2==0) &&
            pl->m_player2) {
             Anchor snap;
@@ -427,9 +447,14 @@ void stepRoute() {
     }
     int at=s.dead?s.deathTick:s.tick;
     if(job.anchorTick && at<=job.anchorTick+8) {
-        job.anchors.clear();
+        std::erase_if(job.anchors,[&](Anchor const& snap){
+            return snap.tick==job.anchorTick && snap.matches(s.queue);
+        });
+        job.fromStart=true;
         return launchRoute(pl);
     }
+    if(!job.independent && !job.anchorTick && s.dead && !p.check && !t.active() && at>0)
+        p.rejectPrefix(p.current,at);
     bool channel=job.independent && !p.check && job.channel(job.lostSecond,at);
     if(job.independent && !p.check && job.second!=channel) {
         job.select(channel);
@@ -497,7 +522,7 @@ std::string routeStatus() {
         eta=fmt::format("ETA {}m {:02d}s",seconds/60,seconds%60);
     }
     auto spent=static_cast<long long>(elapsed);
-    return fmt::format("{}  {}%   -   {}\nElapsed {}m {:02d}s   -   F6 cancels",
-        job.verify?"Verifying":"Best route",int(part*100),eta,spent/60,spent%60);
+    return fmt::format("{}  {:.2f}%   -   {}\nElapsed {}m {:02d}s   -   F6 cancels",
+        job.verify?"Verifying":"Best route",part*100.,eta,spent/60,spent%60);
 }
 } // namespace afw
