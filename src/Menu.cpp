@@ -429,7 +429,7 @@ class MenuPopup : public Popup {
         m_analysisPage = std::min(m_analysisPage, pages - 1);
         auto mode=Mod::get()->getSettingValue<std::string>("precision");
         label("Saved analyses", {122.f,238.f},.43f,{255,219,130},150.f,0.f);
-        label("Reanalyze with", {373.f,238.f},.35f,{255,219,130},134.f);
+        label("Reanalyze with", {358.f,238.f},.35f,{255,219,130},160.f);
         label(inEditor() ? "For Frame Gaps, reanalyze in play mode" :
             "Reanalyzing rebuilds Frame Gaps and saves a new copy", {CX,53.f},.28f,{245,235,215});
         for (size_t row=0;row<ROWS && m_analysisPage*ROWS+row<list.size();++row) {
@@ -448,26 +448,26 @@ class MenuPopup : public Popup {
                     detail=stamp;
                 }
             }
-            label(title,{122.f,y+5.f},.33f,{255,255,255},121.f,0.f);
-            label(detail,{122.f,y-6.f},.24f,{229,215,195},121.f,0.f);
-            button(m_menu,"Load",{274.f,y},43.f,[this,path] {
+            label(title,{121.f,y+5.f},.32f,{255,255,255},99.f,0.f);
+            label(detail,{121.f,y-6.f},.23f,{229,215,195},99.f,0.f);
+            button(m_menu,"Load",{243.f,y},37.f,[this,path] {
                 if(!useAnalysis(path)) return (void)Notification::create("Invalid analysis",NotificationIcon::Error)->show();
                 s_tab=3;
                 later();
             },"GJ_button_02.png");
-            auto again=[this,path](bool maximum) {
-                if(auto pl=PlayLayer::get();pl && pl->m_isPracticeMode)
-                    return (void)Notification::create("Leave practice mode first",NotificationIcon::Info)->show();
-                if(!useAnalysis(path)) return (void)Notification::create("Missing or invalid macro",NotificationIcon::Error)->show();
-                state().requestLibrary=true;
-                state().requestMax=maximum;
-                run(toggleAnalysis);
-                state().requestLibrary=state().requestMax=false;
-            };
-            if(mode=="Max") button(m_menu,"Max",{373.f,y},95.f,[again]{again(true);});
-            else {
-                button(m_menu,mode,{337.f,y},62.f,[again]{again(false);});
-                button(m_menu,"Max",{411.f,y},52.f,[again]{again(true);});
+            float x=285.f;
+            for(std::string dest:{"Fast","Normal","Max","Deep"}) {
+                float width=dest=="Normal"?50.f:39.f;
+                button(m_menu,dest,{x,y},width,[this,path,dest] {
+                    if(auto pl=PlayLayer::get();pl && pl->m_isPracticeMode)
+                        return (void)Notification::create("Leave practice mode first",NotificationIcon::Info)->show();
+                    if(!useAnalysis(path)) return (void)Notification::create("Missing or invalid macro",NotificationIcon::Error)->show();
+                    selectPrecision(dest);
+                    state().requestLibrary=true;
+                    run(toggleAnalysis);
+                    state().requestLibrary=false;
+                },dest==mode?"GJ_button_01.png":"GJ_button_04.png");
+                x+=dest=="Fast" || dest=="Normal"?49.f:42.f;
             }
         }
         button(m_menu, "<", {240.f, 28.f}, 26.f, [this] { if (m_analysisPage) --m_analysisPage; later(); });
@@ -552,7 +552,8 @@ class MenuPopup : public Popup {
             auto now = mod->getSettingValue<std::string>(o.key);
             auto it = std::find(values.begin(), values.end(), now);
             size_t i = it == values.end() ? 0 : (it - values.begin() + 1) % values.size();
-            mod->setSettingValue<std::string>(o.key, values[i]);
+            if(std::string_view(o.key)=="precision") selectPrecision(values[i]);
+            else mod->setSettingValue<std::string>(o.key, values[i]);
         }
         state().markersDirty = true;
         later();

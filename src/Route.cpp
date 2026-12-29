@@ -42,6 +42,7 @@ struct Anchor {
     int tick=0;
     Events prefix;
     std::array<route::Flight,2> flight;
+    std::array<int,2> ground{};
     bool dual=false;
     bool matches(std::vector<Input> const& queue) const {
         if(prefix.size()>queue.size() || (prefix.size()<queue.size() && queue[prefix.size()].time<=tick)) return false;
@@ -55,6 +56,7 @@ struct Job {
     bool independent=false, second=false, lostSecond=false;
     int transition=-1;
     int obstacle=0;
+    std::array<int,2> ground{}, triedGround{};
     int segmentDeath=0,segmentThrough=0,segmentTransition=-1;
     bool segmentAir=false;
     int lastCollision=0, repetitions=0;
@@ -68,6 +70,8 @@ struct Job {
     std::vector<Events> otherSeeds;
     std::vector<RouteFrame> trace;
     std::size_t compared=0;
+    bool diverged=false;
+    int mismatchTick=0;
     void select(bool p2) {
         if(!independent || second==p2) return;
         std::swap(planner,partner);
@@ -100,13 +104,17 @@ struct Job {
     int lastAnchor=0;
     int previousTick=0, idle=0, recoveries=0, trials=0;
     long long simulated=0;
-    std::array<double,33> times{};
     double elapsed() const {return std::chrono::duration<double>(Clock::now()-start).count();}
-    double batchETA() const {
-        int n=std::min(32,trials-1);
-        if(n<1) return 0.;
-        double seconds=times[(trials-1)%33]-times[(trials-1-n)%33];
-        return std::max(0.1,seconds*(32-(trials-1)%32)/n-(elapsed()-times[(trials-1)%33]));
+    enum class Pending {None, Search, Other, Timing};
+    Pending pending=Pending::None;
+    int failures=0, frontier=0, lastProblem=0, lastMotion=0;
+    float localBest=-1.f;
+    bool problemP2=false;
+    int collisionID=0,problemID=0;
+    char const* reason="No candidate met the input constraints";
+    void problem(char const* why,int at) {
+        reason=why; lastProblem=at; problemP2=lostSecond; problemID=collisionID;
+        ++failures;
     }
     int verify=0, finishTick=0, anchorTick=0, maxTick=0;
     bool flat=false, checkpoints=false, fromStart=false;
@@ -142,12 +150,16 @@ void launchRoute(PlayLayer* pl) {
     auto& s=state();
     auto& p=job.planner;
     ++p.trials;
-    job.times[job.trials++%33]=job.elapsed();
+    ++job.trials;
+    job.lastMotion=0;
+    job.localBest=-1.f;
+    job.ground={};
     job.previousTick=job.idle=0;
     job.flat=job.lostSecond=false;
+    job.collisionID=0;
     job.transition=-1;
     if(job.verify==1) job.trace.clear();
-    job.compared=0;
+    job.compared=0; job.diverged=false; job.mismatchTick=0;
     job.flight[0]=job.flight[1]={};
     job.anchorTick=job.lastAnchor=0;
     if(job.independent) {
@@ -214,14 +226,23 @@ void launchRoute(PlayLayer* pl) {
         it->player[0].applyTo(pl->m_player1);
         if(pl->m_gameState.m_isDualMode) it->player[1].applyTo(pl->m_player2);
         job.flight=it->flight;
+        job.ground=it->ground;
         job.previousTick=s.tick=job.lastAnchor=job.anchorTick=it->tick;
+        job.lastMotion=s.tick;
         s.next=it->prefix.size();
         return;
     }
     restart();
 }
 
-void nextRoute(PlayLayer* pl) {
+void routeFailed(char const* status) {
+    auto object=job.problemID?fmt::format(", object {}",job.problemID):std::string{};
+    auto msg=fmt::format("{} at tick {} ({}{}). {}. Nothing saved.",status,job.lastProblem,
+        job.problemP2?"P2":"P1",object,job.reason);
+    stopBusy(msg.c_str());
+}
+
+void nextRoute(PlayLayer* pl,bool other=false) {
     auto& p=job.planner;
     if(p.probe()) return launchRoute(pl);
     while(!job.seeds.empty()) {
@@ -230,15 +251,19 @@ void nextRoute(PlayLayer* pl) {
         p.edit=-1;
         if(p.accept(std::move(e))) return launchRoute(pl);
     }
-    if(p.next()) return launchRoute(pl);
+    if(p.next(96)) return launchRoute(pl);
+    if(p.yielded) {
+        job.pending=other?Job::Pending::Other:Job::Pending::Search;
+        return;
+    }
     // In independent duals, exhausting one channel need not exhaust the
     // other. Preserve the event order and recheck both timing tracks.
-    if(job.independent) {
+    if(job.independent && !other) {
         job.select(!job.second);
         p.edit=-1;
-        if(p.next()) return launchRoute(pl);
+        return nextRoute(pl,true);
     }
-    stopBusy("No verified path found. Nothing saved.");
+    routeFailed("Search exhausted");
 }
 
 void checkTiming(PlayLayer* pl,bool rejected=false) {
@@ -246,12 +271,14 @@ void checkTiming(PlayLayer* pl,bool rejected=false) {
     auto& p=job.planner;
     bool segment=job.segmentDeath!=0;
     bool ready=segment && (!t.active() || t.until()+8>=job.segmentDeath);
+    int cached=0;
     while(!rejected && !ready && t.active() && t.trial(p.current)) {
         if(!job.timingProof(false)) return launchRoute(pl);
         // Account for the logical trial so cache hits do not change beam order.
         ++p.trials;
         t.advance();
         ready=segment && (!t.active() || t.until()+8>=job.segmentDeath);
+        if(++cached>=64 && !ready && t.active()) {job.pending=Job::Pending::Timing;return;}
     }
     if(ready && !rejected) {
         p.current=std::move(t.base);
@@ -267,12 +294,28 @@ void checkTiming(PlayLayer* pl,bool rejected=false) {
     p.current=std::move(t.base);
     t.base.clear();
     if(rejected || t.index<p.current.size()) {
+        if(!rejected) {
+            job.lostSecond=job.second;
+            job.problem("Timing overlaps an adjacent input",p.current[t.index]);
+        }
         // Backtrack to the problem input, not the finish. Preserve the
         // remainder for nearby retimings before trying the other branches.
         p.push(p.current,p.current[t.index]+1,false,0);
         // Start on the side opposite the failing perturbation, leaving
         // room for both neighbours instead of walking one tick at a time.
         int direction=t.variant%2==0?1:-1;
+        // A shifted press alone can shorten the hold below minEdge.
+        // Try the whole hold too, retaining the rest of a completed route.
+        auto press=t.index & ~std::size_t{1};
+        if(press+1<p.current.size() && p.current[press+1]-p.current[press]<=route::minEdge+5) {
+            for(int d:{-5,5,-2,2}) {
+                auto e=p.current;
+                e[press]+=direction*d;
+                e[press+1]+=direction*d;
+                if(job.seeds.size()<42 && route::human(e) && !p.blocked(e))
+                    job.seeds.push_back(std::move(e));
+            }
+        }
         for(int distance:{-1,1,-6,6,-3,3}) {
             int delta=direction*distance;
             auto e=p.current;
@@ -359,12 +402,33 @@ void startRouteSearch(PlayLayer* pl) {
 }
 
 
-void routeCollision(bool second) {job.lostSecond=second;}
+void routeCollision(bool second,int objectID) {job.lostSecond=second;job.collisionID=objectID;}
 
 void sampleFlight(PlayLayer* pl,int tick) {
     auto a=pl->m_player1;
     if(!a || job.flat) return;
     bool dual=pl->m_gameState.m_isDualMode && pl->m_player2;
+    // Remember actionable takeoff ticks, even when a long fall ends far
+    // outside the collision-centred sweep.
+    if(!state().dead && !job.verify) {
+        auto ground=[&](auto player,int lane) {
+            if(player->m_isOnGround && !player->m_isShip && !player->m_isDart &&
+               !player->m_isSwing && stable(player)) job.ground[lane]=tick+1;
+        };
+        ground(a,0);
+        if(dual) ground(pl->m_player2,1);
+    }
+    // Called immediately before each physics command and once at the end.
+    // Grouping commands into different render updates must not invalidate a route.
+    if(job.verify && !job.diverged) {
+        RouteFrame frame{tick,dual,motion(a),dual?motion(pl->m_player2):Motion{}};
+        if(job.verify==1) job.trace.push_back(frame);
+        else if(job.compared>=job.trace.size() || job.trace[job.compared]!=frame) {
+            job.diverged=true;
+            job.mismatchTick=tick;
+            job.lostSecond=dual && job.compared<job.trace.size() && job.trace[job.compared].b!=frame.b;
+        } else ++job.compared;
+    }
     if(a->m_wasTeleported || dashing(a) ||
        (dual && (pl->m_player2->m_wasTeleported || dashing(pl->m_player2))))
         job.transition=tick;
@@ -376,13 +440,25 @@ void sampleFlight(PlayLayer* pl,int tick) {
     } else if(job.flight[1].count) job.flight[1].flat(tick,0.f,false);
 }
 
+bool continueRouteSearch() {
+    auto task=job.pending;
+    if(task==Job::Pending::None) return false;
+    job.pending=Job::Pending::None;
+    auto pl=PlayLayer::get();
+    if(!pl) stopBusy("Level closed. Nothing saved.");
+    else if(task==Job::Pending::Timing) checkTiming(pl);
+    else nextRoute(pl,task==Job::Pending::Other);
+    return true;
+}
+
 void stepRoute() {
     auto pl=PlayLayer::get();
     if(!pl) return stopBusy("Level closed. Nothing saved.");
     auto& s=state();
     auto& p=job.planner;
     auto a=pl->m_player1;
-    if(!a) return stopBusy("Player unavailable");
+    if(!a || (pl->m_gameState.m_isDualMode && !pl->m_player2))
+        return stopBusy("Missing player during simulation. Nothing saved.");
     bool dual=pl->m_gameState.m_isDualMode && pl->m_player2;
     // A paused or broken checkpoint may return from update indefinitely
     // without a single physics command. Retry the same queue from spawn.
@@ -395,7 +471,8 @@ void stepRoute() {
         return launchRoute(pl);
     }
     job.idle=0;
-    if(s.tick>job.previousTick && s.tick>=job.maxTick) job.recoveries=0;
+    // Reaching the same frozen tick after a restart is not recovery.
+    if(s.tick>job.maxTick) job.recoveries=0;
     job.simulated+=std::max(0,s.tick-job.previousTick);
     job.previousTick=s.tick;
     if(!s.completed && !s.dead && (a->m_isDead || (dual && pl->m_player2->m_isDead))) {
@@ -403,8 +480,18 @@ void stepRoute() {
         s.dead=true;
         s.deathTick=s.tick;
     }
-    sampleFlight(pl,s.tick);
+    if(!job.verify || s.completed) sampleFlight(pl,s.tick);
     job.maxTick=std::max(job.maxTick,s.tick);
+    // A zero-speed portal or loop can keep producing physics ticks forever.
+    if(!s.completed && !s.dead && s.tick-job.lastMotion>=240) {
+        float at=pl->getCurrentPercent();
+        if(std::isfinite(at) && at>job.localBest+.001f) {
+            job.localBest=at;job.lastMotion=s.tick;
+        } else if(s.tick-job.lastMotion>=14400 && s.next>=s.queue.size()) {
+            job.problem("60 simulated seconds without forward progress or pending inputs",s.tick);
+            return routeFailed("Stalled");
+        }
+    }
     if(!job.tolerance.active() && !job.verify && (s.tick>=job.maxTick || s.tick%24==0 || s.completed || s.dead)) {
         float fraction=std::clamp(pl->getCurrentPercent()/100.f,0.f,.99f);
         if(fraction>job.best) {
@@ -412,17 +499,18 @@ void stepRoute() {
             job.trend.observe(std::chrono::duration<double>(Clock::now()-job.start).count(),job.best);
         }
     }
-    bool failed=s.dead || job.flat;
-    if(job.verify && !failed) {
-        RouteFrame f{s.tick,dual,motion(a),dual?motion(pl->m_player2):Motion{}};
-        if(job.verify==1) job.trace.push_back(f);
-        else if(job.compared>=job.trace.size() || job.trace[job.compared++]!=f ||
-                (s.completed && job.compared!=job.trace.size())) {
-            job.lostSecond=dual && job.compared && job.trace[job.compared-1].b!=f.b;
-            failed=true;
-        }
+    if(!job.tolerance.active() && !job.verify && !p.check && s.tick>job.frontier+8) {
+        job.frontier=s.tick;job.failures=0;
     }
+    bool failed=s.dead || job.flat || job.diverged ||
+        (job.verify==2 && s.completed && job.compared!=job.trace.size());
     auto& t=job.tolerance;
+    if(failed && !p.check) {
+        job.problem(job.flat?"Straight flight exceeded the realism limit":
+            !s.dead?"Verification replay diverged":t.active()?"Timing offset caused a collision":
+            "Collision on the attempted route",s.dead?s.deathTick:job.diverged?job.mismatchTick:s.tick);
+    }
+    if(failed && job.failures>=4096) return routeFailed("No progress after 4096 failed attempts");
     if(t.active()) {
         if(failed && job.anchorTick) {
             // One failed perturbation does not invalidate all other branches.
@@ -433,6 +521,10 @@ void stepRoute() {
         // Completion may happen before the shifted edge in the same update.
         bool missed=s.completed && std::none_of(s.queue.begin(),s.queue.begin()+s.next,
             [&](auto const& e){return e.p1!=job.second && e.time==p.current[t.index] && e.down==(t.index%2==0);});
+        if(missed && !failed) {
+            job.lostSecond=job.second;
+            job.problem("Level ended before the shifted input",p.current[t.index]);
+        }
         if(failed || missed) {
             if(failed && !job.independent && !job.anchorTick)
                 p.rejectTiming(p.current,t.index,s.dead?s.deathTick:s.tick);
@@ -476,6 +568,7 @@ void stepRoute() {
             if(snap.checkpoint) {
                 snap.tick=s.tick;
                 snap.flight=job.flight;
+                snap.ground=job.ground;
                 snap.dual=dual;
                 snap.prefix.reserve(s.next);
                 for(std::size_t i=0;i<s.next;++i)
@@ -508,6 +601,12 @@ void stepRoute() {
         }
         return;
     }
+    // A checkpoint can reach a spurious finish. Confirm the nominal route
+    // before spending hundreds of timing trials or claiming it is automatic.
+    if(!failed && s.completed && job.anchorTick && !job.verify) {
+        job.fromStart=true;
+        return launchRoute(pl);
+    }
     if(!failed && s.completed && !s.next)
         return stopBusy("Level completed without inputs. No macro needed.");
     if(!failed && s.completed && s.next>0) {
@@ -533,6 +632,7 @@ void stepRoute() {
         }
         if(s.next==s.queue.size() && job.verify==2 && s.tick==job.finishTick)
             return saveRoute(pl);
+        job.problem("Inconsistent finish or undelivered inputs",s.tick);
         // Discard inconsistent candidates, then keep searching without snapshots.
         job.verify=0;
         job.timings={}; job.tolerance.passed=0; job.checkpoints=false;
@@ -547,12 +647,13 @@ void stepRoute() {
         p.edit=-1;
     }
     int at=s.dead?s.deathTick:s.tick;
-    if(job.anchorTick && at<=job.anchorTick+8) {
+    if(job.anchorTick && (at<=job.anchorTick+8 || (job.failures>0 && job.failures%128==0))) {
         std::erase_if(job.anchors,[&](Anchor const& snap){
             return snap.tick==job.anchorTick && snap.matches(s.queue);
         });
         // The immediate snapshot is suspect. Use an older matching
         // checkpoint if possible. Timing failures still confirm from spawn.
+        if(job.failures>0 && job.failures%128==0) job.fromStart=true;
         return launchRoute(pl);
     }
     job.obstacle=std::max(at,job.obstacle);
@@ -565,6 +666,23 @@ void stepRoute() {
     }
     auto flight=[](auto player){return player->m_isShip || player->m_isDart || player->m_isSwing;};
     bool air=flight(a) || (dual && flight(pl->m_player2));
+    int lane=(job.independent?job.second:job.lostSecond)?1:0;
+    int edge=job.ground[lane];
+    if(!p.check && !air && edge>2 && at-edge>48 && edge!=job.triedGround[lane]) {
+        job.triedGround[lane]=edge;
+        // Keep all earlier commands intact. Prefer a takeoff a few ticks
+        // before the ledge, then try earlier positions and longer holds.
+        for(int lead:{42,24,13,7,3}) {
+            int press=edge-lead;
+            if(press<3 || job.seeds.size()>=48) continue;
+            auto last=std::upper_bound(p.current.begin(),p.current.end(),press-route::minEdge);
+            Events e(p.current.begin(),last);
+            if(e.size()%2) e.pop_back();
+            e.push_back(press);
+            e.push_back(press+(lead==13?44:18+lead%9));
+            if(route::human(e) && !p.blocked(e)) job.seeds.push_back(std::move(e));
+        }
+    }
     if(p.check) p.probeFailure(at,air);
     else {
         auto affected=job.independent && job.second ? pl->m_player2 : a;
@@ -599,6 +717,8 @@ float routeProgress() {
 std::string routeStatus() {
     auto elapsed=job.elapsed();
     auto eta=[](double left) {
+        if(!std::isfinite(left) || left<=0) return std::string("Calculating");
+        if(left<5.) return std::string("Calculating");
         auto seconds=std::max(1LL,static_cast<long long>(std::ceil(left)));
         return fmt::format("ETA {}m {:02d}s",seconds/60,seconds%60);
     };
@@ -615,22 +735,23 @@ std::string routeStatus() {
         double done=double(count)+.25*t.variant;
         auto seconds=std::chrono::duration<double>(Clock::now()-job.timingStart).count();
         double measured=done-job.timingSkipped;
-        double left=measured>0 ? seconds*(total-done)/measured :
-            (job.trials>1 ? (total-done)*4*job.elapsed()/(job.trials-1) : 0.);
+        double left=measured>=2. && seconds>=2. ? seconds*(total-done)/measured : 0.;
+        std::string phase=job.segmentDeath ? "Checking section" :
+            left>=5. ? "Timing "+eta(left) : std::string("Calculating");
         return fmt::format("{}{}  {} / {}   {}\n{}   -   F6 cancels",
             job.segmentDeath?"Section":"Timing",job.independent?(job.second?" P2":" P1"):"",
-            count+1,total,clock,left>0?eta(left):"First sample");
+            count+1,total,clock,phase);
     }
     if(job.verify) {
         double done=job.verify-1+std::min(1.,double(state().tick)/std::max(1,job.maxTick));
         auto seconds=std::chrono::duration<double>(Clock::now()-job.verifyStart).count();
         return fmt::format("Verifying {} / 2   {}\n{}   -   F6 cancels",job.verify,clock,
-            done>0?eta(seconds*(2.-done)/done):"Starting");
+            done>0 && seconds>=.5?eta(seconds*(2.-done)/done):"Calculating");
     }
     double remaining=job.trend.estimate(elapsed);
-    auto label=remaining>0 ? "Route "+eta(remaining) :
-        job.trials>1 ? fmt::format("Batch {}/32  {}",1+(job.trials-1)%32,eta(job.batchETA())) :
-        fmt::format("{} ticks",job.simulated);
+    auto label=job.trend.stalled(elapsed) ?
+        fmt::format("No progress - tick {} ({})",job.lastProblem?job.lastProblem:job.maxTick,
+            job.problemP2?"P2":"P1") : remaining>=5. ? "Search "+eta(remaining) : std::string("Calculating");
     return fmt::format("Best {:.2f}%   Try {}   {}\n{}   -   F6 cancels",
         job.best*100.,job.trials,clock,label);
 }

@@ -37,6 +37,7 @@ struct PlayerObject {
     double m_yVelocity=0;
     bool m_isUpsideDown=false,m_isShip=false,m_isDart=false,m_isRobot=false,m_isSwing=false,
          m_isBird=false,m_isBall=false,m_isSpider=false,m_isOnGround=false,m_jumpBuffered=false;
+    bool m_isDashing=false,m_wasTeleported=false,m_isOnSlope=false,m_wasOnSlope=false;
     float m_vehicleSize=1;
     CCPoint getPosition(){return {float(st.tick),1};}
 };
@@ -80,7 +81,8 @@ int main(int argc,char**){
  int local=0;
  bool optimize=argc!=2;
  s.libraryRun=argc==3;
- s.forceMax=fastSetting=s.libraryRun;
+ fastSetting=s.libraryRun;
+ if(s.libraryRun) s.profile="Max";
  bool retried=false;
  for(int i=0;i<450;++i) {
   if(s.libraryRun) s.prior.push_back({100.+80*i,1,true,true,9,""});
@@ -272,9 +274,28 @@ int main(int argc,char**){
  makeSearch(2);
  assert(s.search->lo==-7 && s.search->allowOffCenter);
  s.phase=0;
- s.forceMax=true;
+ s.profile="Max";
  makeSearch(0);
  assert(s.search->mode==Precision::Max);
+ // Every ordered source/destination pair uses the selected model.
+ for(std::string origin:{"Fast","Normal","Max","Deep"}) {
+    for(std::string dest:{"Fast","Normal","Max","Deep"}) {
+        s=State{};s.mode=Mode::Analyze;s.libraryRun=true;s.profile=dest;
+        s.prior={{100.,1,true,true,4,origin}};
+        s.macro.end=300;
+        s.macro.inputs={{100.,1,true,true},{100.,1,false,true},{109.,1,true,false},{125.,1,true,true}};
+        s.macro.inputs[2].hold=true;
+        s.timingSettings=s.untilNext=true;s.marginFrames=4;
+        assert(prepare());
+        auto mode=dest=="Fast"?Precision::Fast:dest=="Normal"?Precision::Normal:dest=="Max"?Precision::Max:Precision::Deep;
+        assert(s.search->mode==mode && deadline()==129);
+        s.macro.inputs[3].time=113;
+        s.search->offset=10;launch();assert(s.invalidTiming);
+        s.macro.inputs[3].time=125;
+        s.index=2;makeSearch(2);assert(s.search->lo==-8 && s.search->hi==12);
+        s.untilNext=false;s.surviveFrames=1;s.search->offset=10;assert(deadline()==120);
+    }
+ }
  // End-to-end Deep pass. A distant island must survive both coarse
  // and fractional searches despite four consecutive failures.
  s=State{};

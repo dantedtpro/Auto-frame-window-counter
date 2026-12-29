@@ -1,3 +1,4 @@
+#include <chrono>
 #include "Session.hpp"
 #include <Geode/binding/GameObject.hpp>
 #include <Geode/binding/FMODAudioEngine.hpp>
@@ -11,7 +12,7 @@ namespace afw {
 void projClear() {
     auto& s = state();
     s.gapReferenceSafe = false;
-    s.gapKey=0;
+    s.gapKey=s.gapGeneration=0;
     s.gapMap.clear();
     s.gapSpans.clear();
     s.gapTrial.clear();
@@ -99,7 +100,7 @@ void projEnd(bool survived) {
 }
 
 static std::filesystem::path projPath(GJGameLevel* level) {
-    return saveDir() / fmt::format("proj4-{}-{}.bin", level->m_levelID.value(), gaps::nameKey(std::string(level->m_levelName)));
+    return saveDir() / fmt::format("proj5-{}-{}.bin", level->m_levelID.value(), gaps::nameKey(std::string(level->m_levelName)));
 }
 
 // Keep the two legacy percentile slots for binary compatibility.
@@ -121,12 +122,15 @@ void projBuild(GJGameLevel* level) {
     s.gapSpans = s.gapMap.finish();
     ByteVector bytes(s.proj.size() * sizeof(State::Slice));
     std::memcpy(bytes.data(), s.proj.data(), bytes.size());
-    // Keep the old format readable. Bind the sidecar to the exact projection bytes.
+    // Bind the sidecar to both the exact projection bytes and the saved report.
     (void) utils::file::writeBinary(utf(projPath(level)), bytes);
     s.gapKey=gaps::identity(s.macro);
-    auto offset = bytes.size()+sizeof(s.gapKey);
+    s.gapGeneration=static_cast<uint64_t>(std::chrono::system_clock::now().time_since_epoch().count());
+    auto keyStart=bytes.size();
+    auto offset = keyStart+sizeof(s.gapKey)+sizeof(s.gapGeneration);
     bytes.resize(offset);
-    std::memcpy(bytes.data()+offset-sizeof(s.gapKey),&s.gapKey,sizeof(s.gapKey));
+    std::memcpy(bytes.data()+keyStart,&s.gapKey,sizeof(s.gapKey));
+    std::memcpy(bytes.data()+keyStart+sizeof(s.gapKey),&s.gapGeneration,sizeof(s.gapGeneration));
     bytes.resize(offset + s.gapSpans.size() * sizeof(gaps::Span));
     if (!s.gapSpans.empty())
         std::memcpy(bytes.data() + offset, s.gapSpans.data(), bytes.size() - offset);
@@ -143,18 +147,19 @@ void projLoad(GJGameLevel* level) {
     auto extra = utils::file::readBinary(utf(projPath(level).replace_extension(".gaps")));
     if (extra) {
         auto data = extra.unwrap();
-        auto offset=bytes.size()+sizeof(state().gapKey);
-        if (data.size() > offset && (data.size() - offset) % sizeof(gaps::Span) == 0 &&
+        auto offset=bytes.size()+sizeof(state().gapKey)+sizeof(state().gapGeneration);
+        if (data.size() >= offset && (data.size() - offset) % sizeof(gaps::Span) == 0 &&
             std::memcmp(data.data(), bytes.data(), bytes.size()) == 0) {
             std::memcpy(&state().gapKey,data.data()+bytes.size(),sizeof(state().gapKey));
+            std::memcpy(&state().gapGeneration,data.data()+bytes.size()+sizeof(state().gapKey),sizeof(state().gapGeneration));
             state().gapSpans.resize((data.size() - offset) / sizeof(gaps::Span));
-            std::memcpy(state().gapSpans.data(), data.data() + offset, data.size() - offset);
+            if(data.size()>offset) std::memcpy(state().gapSpans.data(), data.data() + offset, data.size() - offset);
         }
     }
     auto& spans=state().gapSpans;
     if(std::any_of(spans.begin(),spans.end(),[](gaps::Span const& r){
         return !gaps::validSpan(r);
-    })) spans.clear();
+    }) || !state().gapGeneration || !state().gapKey) { projClear(); return; }
     state().proj.resize(bytes.size() / sizeof(State::Slice));
     std::memcpy(state().proj.data(), bytes.data(), state().proj.size() * sizeof(State::Slice));
     for(auto const& r:state().proj) {
@@ -302,7 +307,7 @@ public:
 Tiles* trails[2]{};
 void buildGaps(CCNode* root) {
     auto& s = state();
-    auto red = Tiles::make(root, 0, {0.93f, .09f, .09f, .70f});
+    auto red = Tiles::make(root, 0, {.91f, .12f, .12f, .22f});
     red->rect(-10000000.f, -10000000.f, 20000000.f, 20000000.f);
     struct Batch { Tiles *safe, *edge, *failed; };
     std::unordered_map<int, Batch> chunks[2];
@@ -358,7 +363,6 @@ void drawGaps(GJBaseGameLayer* layer, CCNode* view) {
     }
 }
 
-std::vector<std::pair<Ref<GameObject>,bool>> s_hidden; // decoracion escondida mientras se ven las proyecciones
 Ref<CCNode> s_back;
 double s_heard = -1;
 size_t counted = 0;
@@ -367,27 +371,13 @@ int totals[12]{};
 
 } // namespace
 
-void projHide() {
-    for (auto const& item : s_hidden) item.first->setVisible(false);
-}
-
-// el nivel real en modo layout: sin decoracion, con sus portales, orbes y pads de siempre
 static CCNode* buildView(GJBaseGameLayer* layer) {
-    auto& s = state();
-    s_hidden.clear();
     counted=0;
     std::fill_n(totals,12,0);
-    for (auto o : CCArrayExt<GameObject*>(layer->m_objects)) {
-        if (o->m_objectType != GameObjectType::Decoration || o->m_isHide) continue;
-        s_hidden.emplace_back(o,o->isVisible());
-        o->m_isHide = true;
-        o->setVisible(false);
-
-    }
     auto parent = layer->m_objectLayer->getParent();
     if (parent && Mod::get()->getSettingValue<bool>("projection-background")) {
         auto size = CCDirector::get()->getWinSize();
-        s_back = CCLayerColor::create({43, 50, 62, 255}, size.width * 3, size.height * 3);
+        s_back = CCLayerColor::create({43, 50, 62, 42}, size.width * 3, size.height * 3);
         s_back->setPosition({-size.width, -size.height});
         parent->addChild(s_back, layer->m_objectLayer->getZOrder() - 1); // detras del nivel, nunca encima
     }
@@ -406,11 +396,6 @@ void projRemove(GJBaseGameLayer* layer) {
     state().gapTrail.clear();
     state().lastPlayed[0] = state().lastPlayed[1] = {};
 
-    for (auto const& [o,visible] : s_hidden) {
-        o->m_isHide = false;
-        o->setVisible(visible);
-    }
-    s_hidden.clear();
     if (s_back) s_back->removeFromParent();
     s_back = nullptr;
     if (auto old = layer->m_objectLayer->getChildByID("projection"_spr)) old->removeFromParent();

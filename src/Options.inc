@@ -40,7 +40,7 @@
 {"precision-shows", 's', "Bottom number", "Level shows the precision of the whole level. Running shows the precision of the clicks passed so far.", "Level|Running", 0, 0, 0, "Timing and notes"},
 {"auto-replay", 'b', "Replay when finished", "When an analysis ends in play mode, the run is replayed right away with its frame windows.", "", 0, 0, 0, "Replay and sound"},
 {"projections-in-replay", 'b', "Frame Gaps in replay", "Play the hitbox map after a completed replay or recording.", "", 0, 0, 0, "Replay and sound"},
-{"projection-background", 'b', "Plain map background", "Darken the background behind Frame Gaps.", "", 0, 0, 0, "Replay and sound"},
+{"projection-background", 'b', "Dim map background", "Lightly dim the background behind Frame Gaps. Level decoration stays visible.", "", 0, 0, 0, "Replay and sound"},
 {"markers", 'b', "Replay and editor rings", "Show window numbers at the click positions during replays and in the editor with Windows on. Hidden during normal attempts and Frame Gaps.", "", 0, 0, 0, "Replay and sound"},
 {"rings-after-pass", 'b', "Reveal rings on click", "On reveals each ring when the replay reaches that click. Off shows all rings from the start.", "", 0, 0, 0, "Replay and sound"},
 {"window-sound", 'b', "Window sound", "Plays a sound when each frame window appears. Each size has its own sound.", "", 0, 0, 0, "Replay and sound"},

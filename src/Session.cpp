@@ -2,6 +2,7 @@
 #include <Geode/binding/EditorUI.hpp>
 #include <Geode/binding/FMODAudioEngine.hpp>
 #include <algorithm>
+#include <string_view>
 
 using namespace geode::prelude;
 
@@ -258,11 +259,15 @@ static void beginBusy(Mode mode) {
 void stopBusy(char const* msg) {
     auto& s = state();
     if (!busy()) return;
+    if(s.mode==Mode::Analyze && s.phase==routePhase &&
+       (!msg || std::string_view(msg)=="Cancelled" || std::string_view(msg)=="Stopped"))
+        msg="Pathfinder cancelled. Nothing saved.";
     if (!s.targets.empty()) { s.results = s.old; s.targets.clear(); } // recalculo cancelado
     if (s.mode == Mode::Analyze && s.full && s.phase != 6) // quedo a medias: se puede continuar
         if (auto layer = activeLayer()) saveResume(layer->m_level);
     s.cache = {};
-    s.libraryRun=s.forceMax=s.alignReference=false;
+    s.libraryRun=s.alignReference=false;
+    s.profile.clear();
     s.full = false;
     if (s.quick) {s.end=s.macro.end; s.markersDirty=true;}
     s.quick = false;
@@ -376,11 +381,11 @@ static void makeSearch(size_t index) {
     if (before < in.size()) prev = in[before].time;
     auto next = me.down ? find(index,true) : opt::neighbor(in,index,1);
     if (next < in.size()) after = in[next].time;
-    auto precision = s.forceMax ? std::string("Max") : Mod::get()->getSettingValue<std::string>("precision");
+    auto precision = s.profile.empty()?Mod::get()->getSettingValue<std::string>("precision"):s.profile;
     auto mode = precision == "Deep" ? Precision::Deep
               : precision == "Fast" ? Precision::Fast
               : precision == "Max" ? Precision::Max : Precision::Normal;
-    if(mode==Precision::Deep && s.phase==2 && before<in.size() && !in[before].down) {
+    if(s.phase==2 && before<in.size() && !in[before].down) {
         // A moved first press can free the next button earlier or keep
         // it held longer. Search from the actual release of this branch.
         double delta=double(s.cands[s.counts.size()])/s.div;
@@ -437,8 +442,7 @@ static int deadline() {
         from = n < in.size() ? in[n].time : s.macro.end;
     } else if (s.untilNext) {
         bool deep=s.search && s.search->mode==Precision::Deep;
-        size_t n = deep ? find(i,true) : i+1;
-        while (n < in.size() && !in[n].down) ++n;
+        size_t n = find(i,true);
         if (n < in.size()) {
             from = in[n].time;
             extra = !deep && in[i].fly ? 1 : s.marginFrames;
@@ -450,7 +454,7 @@ static int deadline() {
                                        : static_cast<double>(ADAPT[s.adapt]);
         target += static_cast<int>(std::ceil(std::max(0.0, moved)));
     }
-    if(s.search && s.search->mode==Precision::Deep && (s.phase==0 || s.phase==2)) {
+    if(s.search && (s.phase==0 || s.phase==2)) {
         // Even a short custom survival rule must execute the tested edge.
         double at=in[i].time+double(s.search->offset)/s.div;
         target=std::max(target,int(std::floor(at))+1);
@@ -578,7 +582,7 @@ static void launch() {
         bool repeating=s.phase==2 && s.repeatStart!=0;
         bool allow = !repeating && !s.adapt && s.search->offset != 0 &&
                      (s.phase == 0 || s.centeredRoute);
-        if(s.search->mode==Precision::Deep) {
+        if(s.cache.lo<s.cache.hi) {
             // Sorting a crossed release past the next press would turn
             // two jumps into one. Check changed edges before sorting.
             for(auto j=s.cache.lo;j<s.cache.hi;++j) {
@@ -629,6 +633,8 @@ static bool truncateAt(int tick) {
     auto& s = state();
     int percent = s.macro.end > 0 ? tick * 100 / s.macro.end : 0;
     std::erase_if(s.macro.inputs, [&](Input const& in) { return in.time >= tick; });
+    s.cache={};
+    s.measured.clear();
     s.macro.end = s.end = tick;
     s.macro.completed = false;
     s.fixing = false;
@@ -830,7 +836,7 @@ void toggleAnalysis() {
     s.temporary = s.wantTemporary;
     s.wantTemporary = false;
     s.libraryRun=s.requestLibrary;
-    s.forceMax=s.requestMax;
+    s.profile=Mod::get()->getSettingValue<std::string>("precision");
     s.prior = (s.libraryRun || Mod::get()->getSettingValue<bool>("reuse-previous")) ? s.results : std::vector<Result>{};
     std::stable_sort(s.prior.begin(),s.prior.end(),[](Result const& a,Result const& b){return a.time<b.time;});
     s.results.clear();
@@ -1019,9 +1025,21 @@ void stepBusy(GJBaseGameLayer* layer) {
     if (s.mode != Mode::Analyze || !s.search) return;
     if (s.retryRoute) { s.gapTrial.clear(); s.trial.clear(); return launch(); }
     int end = s.trialEnd;
+    // Finishing in the middle of a four-tick update is not proof that
+    // the displaced input was delivered. Account for queued subframes too.
+    if(s.completed && !s.cache.hit && (s.phase==0 || s.phase==2) && !fastChecking()) {
+        const auto& key=s.macro.inputs[s.phase==2?s.follow:s.index];
+        const double at=key.time+double(s.search->offset)/s.div;
+        auto matches=[&](Input const& e) {
+            return e.p1==key.p1 && e.button==key.button && e.down==key.down && std::abs(e.time-at)<1.e-7;
+        };
+        const auto& pending=s.pending[key.p1?0:1];
+        if(std::none_of(s.queue.begin(),s.queue.begin()+std::min(s.next,s.queue.size()),matches) ||
+           std::any_of(pending.begin(),pending.end(),matches)) s.invalidTiming=true;
+    }
     bool died = s.invalidTiming || (s.dead && s.deathTick < end);
     if (!died && !s.completed && !s.converged && !s.dead && s.tick < end) return;
-    if (!s.completed)
+    if (!s.completed && !s.invalidTiming && !fastChecking())
         s.cache.remember({s.dead ? s.deathTick : -1, s.tick, s.converged});
     // Offset zero is already a complete reference replay. Commit its
     // positions only on success, otherwise retry normal alignment.
@@ -1281,6 +1299,7 @@ matjson::Value analysisJson() {
     if (!s.analyzed.inputs.empty() && !s.full) root["sourceRun"] = runJson(s.analyzed);
     root["l"] = s.lstar; root["k"] = s.linked;
     root["mapsOutdated"]=s.mapsOutdated;
+    root["gapGeneration"]=std::to_string(s.gapGeneration);
     root["hash"] = std::to_string(s.savedHash);
     root["results"] = std::move(list);
     return root;
@@ -1421,10 +1440,11 @@ void removeMacro(GJGameLevel* level) {
 
 void loadResults(GJGameLevel* level) {
     auto& s = state();
+    s.mapsOutdated=false;
     projLoad(level);
     s.last = load(level); // el run guardado sigue disponible
     auto res = utils::file::readJson(utf(saveDir() / fmt::format("analisis-{}.json", fileKey(level))));
-    if (!res) return;
+    if (!res) { projClear(); return; }
     parseResults(res.unwrap());
 }
 
@@ -1433,7 +1453,16 @@ void parseResults(matjson::Value root) {
     s.end = static_cast<int>(root["end"].asInt().unwrapOr(0));
     s.analyzed = root["sourceRun"].isObject() ? parseRun(root["sourceRun"]) : Run{};
     s.mapsOutdated=root["mapsOutdated"].asBool().unwrapOr(false);
-    if(s.mapsOutdated && !root.contains("unfinished")) projClear();
+    if(!root.contains("unfinished")) {
+        auto generation=std::strtoull(root["gapGeneration"].asString().unwrapOr("0").c_str(), nullptr, 10);
+        if(!s.mapsOutdated && generation && generation!=s.gapGeneration) {
+            if(auto layer=activeLayer()) projLoad(layer->m_level);
+        }
+        if(s.mapsOutdated || !generation || generation!=s.gapGeneration) {
+            s.mapsOutdated=true;
+            projClear();
+        }
+    }
     s.savedHash = std::strtoull(root["hash"].asString().unwrapOr("0").c_str(), nullptr, 10);
     for (auto const& o : root["results"]) {
         Result r{o["t"].asDouble().unwrapOr(0), static_cast<int>(o["b"].asInt().unwrapOr(1)),

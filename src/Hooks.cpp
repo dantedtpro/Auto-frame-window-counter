@@ -36,8 +36,9 @@ class $modify(GJBaseGameLayer) {
             auto start = std::chrono::steady_clock::now();
             bool analyzing = afw::state().mode == afw::Mode::Analyze;
             bool routing=analyzing && afw::state().phase==afw::routePhase;
-            if(routing) budget=std::min(budget,std::chrono::milliseconds(45));
+            if(routing) budget=std::min(budget,std::chrono::milliseconds(24));
             do {
+                if(routing && afw::continueRouteSearch()) continue;
                 if (analyzing && afw::state().cache.hit) {
                     afw::stepBusy(this);
                     continue;
@@ -64,6 +65,10 @@ class $modify(GJBaseGameLayer) {
     void processCommands(float dt, bool isHalfTick, bool isLastTick) {
         if (dt > 0 && !isHalfTick && (!afw::busy() || afw::activeLayer()==this)) {
             auto& s = afw::state();
+            // A render update can span several commands past the end event.
+            if(s.mode==afw::Mode::Analyze && s.phase==afw::routePhase &&
+               (s.resetting || s.dead || s.completed))
+                return GJBaseGameLayer::processCommands(dt,isHalfTick,isLastTick);
             if (s.accum > 0) s.fullStep = s.accum;
             s.accum = 0;
             ++s.tick;
@@ -76,7 +81,7 @@ class $modify(GJBaseGameLayer) {
             }
             else {
                 afw::projTick(this);
-                if (afw::busy()) { afw::fastTick(); afw::inject(this); }
+                if (afw::busy() && !s.completed && !s.dead && !s.resetting) { afw::fastTick(); afw::inject(this); }
             }
         }
         GJBaseGameLayer::processCommands(dt, isHalfTick, isLastTick);
@@ -167,7 +172,7 @@ class $modify(PlayLayer) {
             auto& s = afw::state();
             if (!s.dead) {
                 if(s.mode==afw::Mode::Analyze && s.phase==afw::routePhase)
-                    afw::routeCollision(player && player==m_player2);
+                    afw::routeCollision(player && player==m_player2,object?object->m_objectID:0);
                 s.dead = true; s.deathTick = s.tick;
             }
             return; // sin animacion ni stats
@@ -233,9 +238,9 @@ class $modify(PlayLayer) {
 
     // analizando no se dibuja el nivel: se saltea ese trabajo
     void updateVisibility(float dt) {
-        if (afw::state().mode == afw::Mode::Analyze && afw::state().hidden) return;
+        auto const& s=afw::state();
+        if (s.mode == afw::Mode::Analyze && s.hidden && s.phase!=afw::routePhase) return;
         PlayLayer::updateVisibility(dt);
-        if (afw::state().projection) afw::projHide();
     }
 
     void updateProgressbar() {
@@ -347,10 +352,24 @@ class $modify(PauseLayer) {
     }
 };
 
-$on_mod(Loaded) {
+static afw::ProfileSelection& selectionState() {
     static afw::ProfileSelection profile{Mod::get()->getSettingValue<std::string>("precision")=="Deep"};
+    return profile;
+}
+
+void afw::selectPrecision(std::string const& name) {
+    auto mod=Mod::get();
+    if(mod->getSettingValue<std::string>("precision")==name) return;
+    auto& selected=selectionState();
+    mod->setSettingValue<std::string>("precision",name);
+    // Apply the transition before starting the job, even for deferred listeners.
+    selected.select(mod,name);
+}
+
+$on_mod(Loaded) {
+    (void)selectionState();
     listenForSettingChanges<std::string>("precision", [](std::string_view value) {
-        profile.select(Mod::get(),value);
+        selectionState().select(Mod::get(),value);
     });
     listenForKeybindSettingPresses("key-analyze", [](Keybind const&, bool down, bool repeat, double) {
         if (down && !repeat) afw::toggleAnalysis();

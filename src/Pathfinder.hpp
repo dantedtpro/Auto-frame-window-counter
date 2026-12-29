@@ -41,22 +41,25 @@ inline bool human(Events const& e) {
 
 // Measured advances after the initial seed. A plateau has no finite ETA.
 struct Trend {
-    struct Point {double seconds, fraction;};
-    std::deque<Point> points;
+    double first=0, last=0, initial=0, best=0, resumed=0;
+    int advances=0;
+    bool started=false;
     void observe(double seconds,double fraction) {
-        if (!points.empty() && fraction<points.back().fraction+.001) return;
-        points.push_back({seconds,fraction});
-        while(points.size()>1 && seconds-points.front().seconds>45.) points.pop_front();
+        if(!std::isfinite(fraction) || (started && fraction<best+.0001)) return;
+        if(!started) {
+            started=true; first=resumed=seconds; initial=fraction;
+        } else {
+            if(stalled(seconds)) {resumed=seconds; advances=0;}
+            ++advances;
+        }
+        best=fraction;
+        last=seconds;
     }
-    bool stalled(double now) const {
-        return now-(points.empty() ? 0. : points.back().seconds)>=12.;
-    }
+    bool stalled(double now) const {return now-last>=12.;}
     double estimate(double now) const {
-        if(points.size()<2 || stalled(now)) return 0.;
-        double gain=points.back().fraction-points.front().fraction;
-        double dt=now-points.front().seconds;
-        if(dt<2. || gain<.002) return 0.;
-        return dt*(1.-points.back().fraction)/gain;
+        if(!started || stalled(now) || now-resumed<6. || advances<2 || best-initial<.002) return 0.;
+        // Cumulative elapsed time includes unsuccessful attempts and plateaus.
+        return (now-first)*(1.-best)/(best-initial);
     }
 };
 
@@ -105,7 +108,7 @@ struct Tolerance {
         int boundary=std::min(common<e.size()?e[common]:1000000000,
                               common<previous.size()?previous[common]:1000000000);
         index=0;
-        while(index<std::min(common,passed) && e[index]+144<boundary) ++index;
+        while(index<std::min(common,passed) && e[index]+147<boundary) ++index;
         base=previous=e;
         passed=index;
         variant=0;
@@ -394,7 +397,9 @@ struct Planner {
         parentTick=n.death;parentDepth=0;parentCursor=80;
         return accept(std::move(e));
     }
-    bool next() {
+    bool yielded=false;
+    bool next(int budget=1000000) {
+        yielded=false;
         lastLead=0;
         if(trials-lastGain>=96 && retreat()) return true;
         static constexpr int ground[]={30,44,18,56,10,68,24,36,5,80,14,50,96,62,21,115};
@@ -404,6 +409,7 @@ struct Planner {
         // sweeping single edges. This can clear two close obstacles even
         // if editing only the first still dies at the original collision.
         while(!beam.empty() || !fallback.empty()) {
+            if(budget--<=0) {yielded=true;return false;}
             // Spend most of the first pass on the furthest independent
             // branch. Do not let a pile of same-death variants starve it.
             if(!fallback.empty()) {

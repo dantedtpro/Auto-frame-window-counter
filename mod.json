@@ -5,7 +5,7 @@
   },
   "id": "dantedtpro.auto-frame-window",
   "name": "Auto Frame Window Counter",
-  "version": "v1.35.1",
+  "version": "v1.36.1",
   "developer": "dantedtpro",
   "description": "Measures frame windows by replaying your run or a macro. For practice and analysis only.",
   "settings": {
@@ -340,10 +340,10 @@
       "default": true
     },
     "projection-background": {
-      "name": "Plain map background",
-      "description": "Darken the background behind Frame Gaps.",
+      "name": "Dim map background",
+      "description": "Lightly dim the background behind Frame Gaps. Level decoration stays visible.",
       "type": "bool",
-      "default": true
+      "default": false
     },
     "markers": {
       "name": "Replay and editor rings",

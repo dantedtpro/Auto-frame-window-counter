@@ -10,6 +10,7 @@ struct Fast {
     struct Snap { CCPoint p1, p2; double v1 = 0, v2 = 0; bool u1 = false, u2 = false, set = false;
         bool dual = false;
         int flags[2]{};
+        float size[2]{};
         bool same(Snap const& b, bool strict=true) const {
             auto close = [](CCPoint a, CCPoint b) {
                 float x = a.x-b.x, y = a.y-b.y;
@@ -19,8 +20,8 @@ struct Fast {
             // response. Only ignore that bit when comparing visible motion.
             const int mask=strict ? -1 : ~(1<<8);
             return set && b.set && dual == b.dual &&
-                close(p1,b.p1) && v1==b.v1 && u1==b.u1 && ((flags[0]^b.flags[0]) & mask)==0 &&
-                (!dual || (close(p2,b.p2) && v2==b.v2 && u2==b.u2 && ((flags[1]^b.flags[1]) & mask)==0));
+                close(p1,b.p1) && size[0]==b.size[0] && v1==b.v1 && u1==b.u1 && ((flags[0]^b.flags[0]) & mask)==0 &&
+                (!dual || (close(p2,b.p2) && size[1]==b.size[1] && v2==b.v2 && u2==b.u2 && ((flags[1]^b.flags[1]) & mask)==0));
         } };
     // A local checkpoint is scoped to one preceding timing, never shared
     // by two different branches of the note search.
@@ -106,9 +107,11 @@ void fastTick() {
         return int(p->m_isShip) | (int(p->m_isDart)<<1) | (int(p->m_isRobot)<<2) |
             (int(p->m_isSwing)<<3) | (int(p->m_isBird)<<4) | (int(p->m_isBall)<<5) |
             (int(p->m_isSpider)<<6) | (int(p->m_isOnGround)<<7) |
-            (int(bool(p->m_jumpBuffered))<<8) | (int(p->m_vehicleSize < .9f)<<9);
+            (int(bool(p->m_jumpBuffered))<<8) | (int(p->m_isDashing)<<9) |
+            (int(p->m_wasTeleported)<<10) | (int(p->m_isOnSlope)<<11) | (int(p->m_wasOnSlope)<<12);
     };
     now.dual = layer->m_gameState.m_isDualMode;
+    now.size[0]=a->m_vehicleSize; now.size[1]=b->m_vehicleSize;
     now.flags[0] = flags(a);
     if (now.dual) now.flags[1] = flags(b);
     auto& branch = f.branch;
@@ -322,6 +325,15 @@ void fastRestart() {
         tick=f.probe.tick;
         snapshot=f.probe.state;
         use=f.probeReplay=true;
+    }
+    // An ordinary checkpoint can be too late for an earlier dual input
+    // or a shifted release. Never jump over the event under test.
+    if(use && (s.phase==0 || s.phase==2) && s.search) {
+        auto key=s.phase==2?s.follow:s.index;
+        double at=s.macro.inputs[key].time+double(s.search->offset)/s.div;
+        if(tick>=int(std::floor(at))) use=false;
+        if(s.phase==2 && !branch.replay && tick>=int(std::floor(s.macro.inputs[s.index].time+
+            double(s.cands[s.counts.size()])/s.div))) use=false;
     }
     s.loadedCheckpoint = nullptr;
     bool direct=use && pl->m_checkpointArray && pl->m_checkpointArray->count()==0;

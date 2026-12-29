@@ -55,7 +55,7 @@ SECTIONS=[
 ("Replay and sound",[
  B("auto-replay","Replay when finished",True,"When an analysis ends in play mode, the run is replayed right away with its frame windows."),
  B("projections-in-replay","Frame Gaps in replay",True,"Play the hitbox map after a completed replay or recording."),
- B("projection-background","Plain map background",True,"Darken the background behind Frame Gaps."),
+ B("projection-background","Dim map background",False,"Lightly dim the background behind Frame Gaps. Level decoration stays visible."),
  B("markers","Replay and editor rings",True,"Show window numbers at the click positions during replays and in the editor with Windows on. Hidden during normal attempts and Frame Gaps."),
  B("rings-after-pass","Reveal rings on click",True,"On reveals each ring when the replay reaches that click. Off shows all rings from the start."),
  B("window-sound","Window sound",True,"Plays a sound when each frame window appears. Each size has its own sound."),
@@ -88,7 +88,7 @@ KEYS=[("key-analyze","Analyze / cancel","F6","gameplay","Starts or cancels the a
  ("key-recalc","Recalculate outdated","F9","editor","Measures again the clicks affected by your edits."),
  ("key-video","Record video / cancel","F10","gameplay","Records the replay to MP4. Needs ffmpeg.exe.")]
 m=json.load(open('mod.json'))
-m['version']='v1.35.1'
+m['version']='v1.36.1'
 m['description']="Measures frame windows by replaying your run or a macro. For practice and analysis only."
 st={}
 for n,(sec,opts) in enumerate(SECTIONS):

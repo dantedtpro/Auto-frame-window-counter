@@ -53,7 +53,7 @@ struct PlayLayer {
  struct Game {bool m_isDualMode=false;} m_gameState;
  Player a,b,*m_player1=&a,*m_player2=&b;
  static PlayLayer* get(){static PlayLayer pl;return &pl;}
- float getCurrentPercent(){return s.tick/5.f;}
+ bool frozen=false;float getCurrentPercent(){return frozen?20.f:s.tick/5.f;}
  void loadFromCheckpoint(CheckpointObject*){++loaded;}
  CheckpointObject* createCheckpoint(){static CheckpointObject c;return &c;}
 };
@@ -98,6 +98,25 @@ int main(){
  assert(job.trials==2 && !job.checkpoints && result.empty());
  for(int i=0;i<256;++i)stepRoute();
  assert(result.starts_with("Physics stopped"));
+ result.clear();startRouteSearch(pl);
+ for(int trial=0;trial<2;trial++) {
+    s.tick=40; stepRoute();
+    for(int j=0;j<256;j++)stepRoute();
+ }
+ assert(result.starts_with("Physics stopped") && job.trials==2);
+ result.clear();startRouteSearch(pl);
+ pl->frozen=true;
+ s.tick=240;stepRoute();s.tick=14640;stepRoute();
+ assert(!result.empty() && !written && job.lastProblem==14640);
+ pl->frozen=false;
+ result.clear();startRouteSearch(pl);
+ job.failures=4095;job.frontier=300;
+ routeCollision(true,8);s.tick=s.deathTick=300;s.dead=true;stepRoute();
+ assert(!result.empty() && job.problemP2 && job.problemID==8 && job.lastProblem==300 && !written);
+ result.clear();startRouteSearch(pl);
+ job.planner.push({},120,false,0);
+ job.pending=Job::Pending::Search;
+ assert(continueRouteSearch() && !continueRouteSearch() && job.trials==2);
  result.clear();startRouteSearch(pl);
  int full=0;
  for(int i=0;result.empty() && i<5000;++i){
@@ -190,7 +209,7 @@ int main(){
         bool second=s.tick==260;
         bool good=false;
         for(auto e:s.queue) if(e.p1!=second && e.down && std::abs(e.time-(s.tick-30))<=5)good=true;
-        if(!good){routeCollision(second);s.dead=true;s.deathTick=s.tick;}
+        if(!good){routeCollision(second,8);s.dead=true;s.deathTick=s.tick;}
     }
     if(s.tick>=400)s.completed=true;
     stepRoute();
@@ -208,7 +227,7 @@ int main(){
         bool second=s.tick==260;
         bool good=false;
         for(auto e:s.queue) if(e.p1!=second && e.down && std::abs(e.time-(s.tick-30))<=5)good=true;
-        if(!good){routeCollision(!second);s.dead=true;s.deathTick=s.tick;}
+        if(!good){routeCollision(!second,8);s.dead=true;s.deathTick=s.tick;}
     }
     if(s.tick>=400)s.completed=true;
     stepRoute();
@@ -320,6 +339,37 @@ int main(){
  std::ofstream("broken.json")<<report;
  assert(!useAnalysis("broken.json") && gaps::identity(s.last)==id && s.results.size()==1);
  puts("Analysis load, source fallback and malformed file preservation passed");
+ // A long pit: the death is 600 ticks after the last usable ground.
+ // Integrate a jump at 240 Hz. Timing is independent of render batches.
+ result.clear();s.last={};s.analyzed={};s.results.clear();
+ int beforePit=written, takeoff=0, batches=0;
+ startRouteSearch(pl);job.checkpoints=false;
+ while(result.empty() && ++batches<30000) {
+    if(continueRouteSearch()) continue;
+    if(!s.tick)takeoff=0;
+    int group=job.verify==2?3:4;
+    for(int i=0;i<group && !s.dead && !s.completed;++i) {
+        ++s.tick;
+        pl->a.m_isOnGround=!takeoff && s.tick<=180;
+        sampleFlight(pl,s.tick-1);
+        while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick) {
+            if(s.queue[s.next].down && pl->a.m_isOnGround) takeoff=s.tick;
+            ++s.next;
+        }
+        int age=s.tick-takeoff;
+        double y=takeoff?age*(100.-age)*.02:0.;
+        if(s.tick==265 && y<12.)takeoff=0;
+        if(s.tick==780 && !takeoff){s.dead=true;s.deathTick=s.tick;}
+        if(s.tick==829)s.completed=true;
+    }
+    stepRoute();
+ }
+ assert(written==beforePit+1 && job.verify==2 && job.compared==830 && job.trials<30);
+ std::cout<<"Long fall and 4 vs 3 ticks per update: "<<job.trials<<" trials"<<std::endl;
+ // A real intermediate divergence still fails even if the end matches.
+ job.verify=2;job.compared=0;job.diverged=false;
+ pl->a.m_isOnGround=true;pl->a.m_yVelocity=1;
+ sampleFlight(pl,0);assert(job.diverged);
 }
 '''
 with tempfile.TemporaryDirectory() as d:

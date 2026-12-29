@@ -2,7 +2,9 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
-#include <map>
+#include <unordered_map>
+#include <functional>
+#include <compare>
 #include <utility>
 #include <vector>
 
@@ -15,9 +17,23 @@ struct Key {
     std::array<std::pair<std::size_t,double>,4> edits{};
     auto operator<=>(Key const&) const = default;
 };
+// Hash the exact trial under one immutable macro and settings snapshot.
+// Full Key equality is still mandatory on collisions.
+struct KeyHash {
+    std::size_t operator()(Key const& k) const noexcept {
+        std::size_t h=std::hash<double>{}(k.settle);
+        auto mix=[&](std::size_t v){h^=v+0x9e3779b9u+(h<<6)+(h>>2);};
+        mix(k.end);
+        for(auto const& [index,time]:k.edits) {
+            if(!index) break;
+            mix(index); mix(std::hash<double>{}(time));
+        }
+        return h;
+    }
+};
 struct Outcome { int death, tick; bool converged=false; };
 struct Cache {
-    std::map<Key,Outcome> results;
+    std::unordered_map<Key,Outcome,KeyHash> results;
     Key key;
     bool eligible = false, hit = false;
     std::size_t lo = 0, hi = 0;
