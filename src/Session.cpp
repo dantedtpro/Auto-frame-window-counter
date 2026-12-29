@@ -163,8 +163,8 @@ void inject(GJBaseGameLayer* layer) {
     auto& s = state();
     while (s.next < s.queue.size() && static_cast<int>(s.queue[s.next].time) <= s.tick) {
         auto& in = s.queue[s.next++];
-        if(s.mode==Mode::Analyze && s.phase==routePhase && layer->m_player1) {
-            auto p=layer->m_player1;
+        if(s.mode==Mode::Analyze && s.phase==routePhase && (in.p1?layer->m_player1:layer->m_player2)) {
+            auto p=in.p1?layer->m_player1:layer->m_player2;
             in.mode=modeOf(p);
             in.hold=p->m_isShip || p->m_isDart || p->m_isRobot || p->m_isSwing;
             in.fly=p->m_isShip || p->m_isDart || p->m_isSwing;
@@ -831,8 +831,8 @@ void pathfinder() {
     auto pl=PlayLayer::get();
     auto& s=state();
     if(busy()) return;
-    if(!pl || pl->m_isPracticeMode || pl->m_isPlatformer || pl->m_level->m_twoPlayerMode)
-        return notify("Pathfinder requires a single-player classic level in normal mode");
+    if(!pl || pl->m_isPracticeMode || pl->m_isPlatformer)
+        return notify("Pathfinder requires a classic level in normal mode");
     s.full=s.quick=s.restore=false;
     s.phase=routePhase;
     s.autoReplay=false;

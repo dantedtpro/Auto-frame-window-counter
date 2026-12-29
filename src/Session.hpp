@@ -230,6 +230,8 @@ constexpr int routePhase=11;
 void pathfinder();
 void clearRoute();
 void startRouteSearch(PlayLayer* pl);
+void routeCollision(bool second);
+void sampleFlight(PlayLayer*,int);
 void stepRoute();
 float routeProgress();
 std::string routeStatus();

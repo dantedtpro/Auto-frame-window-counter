@@ -19,10 +19,14 @@ struct State {
 State& state(){return s;}
 struct CheckpointObject{};
 template<class T> using Ref=T*;
-struct Player {bool m_isShip=false,m_isDart=false,m_isSwing=false;float getPositionY(){return 3;}};
+struct Player {
+ bool m_wasTeleported=false,m_isOnSlope=false,m_wasOnSlope=false,m_isDashing=false;
+ bool m_isRobot=false,m_isSpider=false,m_isBall=false,m_isBird=false,m_isUpsideDown=false;
+ double m_yVelocity=0;float getPositionX(){return 1;}
+ bool m_isOnGround=false,m_isShip=false,m_isDart=false,m_isSwing=false;float getPositionY(){return 3;}};
 int loaded=0, resets=0;
 struct PlayLayer {
- struct Level {struct Id {int value(){return 1;}} m_levelID;} l,*m_level=&l;
+ struct Level {bool m_twoPlayerMode=false;struct Id {int value(){return 1;}} m_levelID;} l,*m_level=&l;
  struct Game {bool m_isDualMode=false;} m_gameState;
  Player a,b,*m_player1=&a,*m_player2=&b;
  static PlayLayer* get(){static PlayLayer pl;return &pl;}
@@ -70,14 +74,133 @@ int main(){
  result.clear();
  startRouteSearch(pl);job.start-=std::chrono::minutes(15);s.tick=4;stepRoute();
  assert(result.empty() && written==1);
+ pl->a.m_isShip=pl->a.m_isOnGround=true;
+ for(int i=0;i<30;++i){s.tick+=4;stepRoute();}
+ assert(!job.flat && job.planner.trials==1);
+ pl->a.m_isShip=pl->a.m_isOnGround=false;
  pl->m_gameState.m_isDualMode=true; pl->b.m_isDart=true;
  s.tick=s.deathTick=100;s.dead=true;stepRoute();
  assert(!job.planner.beam.empty() && job.planner.beam.front().airborne);
  pl->m_gameState.m_isDualMode=false;pl->b.m_isDart=false;
  result.clear();s.last.inputs={{100,1,true,true},{140,1,true,false}};
  startRouteSearch(pl);
- for(int i=0;i<3;i++){s.tick=i==2?504:500;s.next=2;s.completed=true;stepRoute();}
- assert(result.starts_with("Inconsistent") && written==1);
+ for(int i=0;i<11;i++){s.tick=i==10?504:500;s.next=2;s.completed=true;stepRoute();}
+ assert(result.empty() && !job.verify && !job.checkpoints && written==1);
+ result.clear(); s.last={}; startRouteSearch(pl);
+ pl->a.m_isShip=true;
+ sampleFlight(pl,20);
+ s.tick=96;stepRoute();
+ assert(!job.anchors.empty() && !job.flat);
+ job.planner.current={110,130};
+ launchRoute(pl);
+ assert(job.anchorTick==96);
+ sampleFlight(pl,116);
+ assert(job.flat);
+ pl->a.m_isShip=false;
+ result.clear(); s.last.inputs={{100,1,true,true},{140,1,true,false}};
+ startRouteSearch(pl);
+ bool narrow=false,alternative=false;
+ for(int i=0;i<10000 && result.empty();++i){
+    s.tick+=4;
+    while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick) ++s.next;
+    if(s.tick==160){
+        int press=s.queue.empty()?0:int(s.queue[0].time);
+        if(press==100) narrow=true;
+        else if(press<102 || press>110){s.dead=true;s.deathTick=160;}
+    }
+    if(s.tick>=500){
+        s.completed=true;
+        if(job.verify){assert(s.queue[0].time>=104 && s.queue[0].time<=108);alternative=true;}
+    }
+    stepRoute();
+ }
+ assert(narrow && alternative && written==2);
+ result.clear();startRouteSearch(pl);
+ bool releaseRejected=false;
+ for(int i=0;i<10000 && result.empty();++i){
+    s.tick+=4;
+    while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick) ++s.next;
+    if(s.tick==200){
+        int up=s.queue.size()<2?0:int(s.queue[1].time);
+        if(up!=140 && (up<142 || up>150)){
+            if(job.tolerance.active() && job.tolerance.index==1)releaseRejected=true;
+            s.dead=true;s.deathTick=200;
+        }
+    }
+    if(s.tick>=500){
+        s.completed=true;
+        if(job.verify)assert(s.queue[1].time>=144 && s.queue[1].time<=148);
+    }
+    stepRoute();
+ }
+ assert(releaseRejected && written==3);
+ result.clear();s.last={};pl->l.m_twoPlayerMode=true;pl->m_gameState.m_isDualMode=true;
+ startRouteSearch(pl);
+ bool checked[2]={};
+ for(int i=0;i<30000 && result.empty();++i) {
+    s.tick+=4;
+    while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick) ++s.next;
+    if(job.tolerance.active()) checked[job.second]=true;
+    if(s.tick==160 || s.tick==260){
+        bool second=s.tick==260;
+        bool good=false;
+        for(auto e:s.queue) if(e.p1!=second && e.down && std::abs(e.time-(s.tick-30))<=5)good=true;
+        if(!good){routeCollision(second);s.dead=true;s.deathTick=s.tick;}
+    }
+    if(s.tick>=400)s.completed=true;
+    stepRoute();
+ }
+ assert(written==4 && checked[0] && checked[1]);
+ {
+ result.clear();s.last={};pl->l.m_twoPlayerMode=true;pl->m_gameState.m_isDualMode=true;
+ startRouteSearch(pl);
+ bool checked[2]={};
+ for(int i=0;i<30000 && result.empty();++i) {
+    s.tick+=4;
+    while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick) ++s.next;
+    if(job.tolerance.active()) checked[job.second]=true;
+    if(s.tick==160 || s.tick==260){
+        bool second=s.tick==260;
+        bool good=false;
+        for(auto e:s.queue) if(e.p1!=second && e.down && std::abs(e.time-(s.tick-30))<=5)good=true;
+        if(!good){routeCollision(!second);s.dead=true;s.deathTick=s.tick;}
+    }
+    if(s.tick>=400)s.completed=true;
+    stepRoute();
+ }
+ assert(written==5 && checked[0] && checked[1]);
+ }
+ result.clear();pl->l.m_twoPlayerMode=false;startRouteSearch(pl);
+ pl->a.m_isShip=true;pl->a.m_isDashing=true;
+ sampleFlight(pl,0);sampleFlight(pl,120);assert(!job.flat);
+ s.tick=120;stepRoute();assert(job.anchors.empty());
+ pl->a.m_isShip=pl->a.m_isDashing=false;
+ pl->b.m_isOnSlope=true;s.tick=124;stepRoute();assert(job.anchors.empty());
+ pl->b.m_isOnSlope=false;pl->b.m_wasTeleported=true;s.tick=128;stepRoute();assert(job.anchors.empty());
+ pl->b.m_wasTeleported=false;
+ s.last.inputs={{100,1,true,true},{140,1,true,false}};
+ startRouteSearch(pl);
+ for(int i=0;i<11;i++){
+    s.tick=500;s.next=2;s.completed=true;
+    pl->b.m_isSpider=job.verify==2;
+    stepRoute();
+ }
+ assert(written==5 && !job.verify);
+ pl->m_gameState.m_isDualMode=false;pl->b.m_isSpider=false;
+ result.clear();startRouteSearch(pl);
+ s.tick=s.deathTick=600;s.next=2;s.dead=true;stepRoute();
+ assert(job.segmentDeath==600 && job.tolerance.active());
+ for(int i=0;i<8;++i){
+    s.tick=300;s.next=2;stepRoute();
+ }
+ assert(!job.segmentDeath && !job.tolerance.active());
+ job.tolerance.begin({100,140,670,710});
+ assert(job.tolerance.index==2);
+ for(int i=1;i<=7;++i) assert(job.channel(true,360));
+ assert(!job.channel(true,360));
+ assert(job.channel(true,500));
+ puts("Section timing reuse and alternate channel passed");
+ puts("Separate P1/P2 search and timing, dash, slope, teleport and divergent dual passed");
  puts("Verified export, checkpoint, no timeout and inconsistent finish passed");
 }
 '''

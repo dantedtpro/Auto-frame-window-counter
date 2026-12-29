@@ -65,7 +65,11 @@ class $modify(GJBaseGameLayer) {
             if (s.accum > 0) s.fullStep = s.accum;
             s.accum = 0;
             ++s.tick;
-            if (s.mode==afw::Mode::Analyze && s.phase==afw::routePhase) afw::inject(this);
+            if (s.mode==afw::Mode::Analyze && s.phase==afw::routePhase) {
+                if(auto pl=PlayLayer::get(); pl && pl==this && !s.resetting)
+                    afw::sampleFlight(pl,s.tick-1);
+                afw::inject(this);
+            }
             else {
                 afw::projTick(this);
                 if (afw::busy()) { afw::fastTick(); afw::inject(this); }
@@ -153,7 +157,11 @@ class $modify(PlayLayer) {
     void destroyPlayer(PlayerObject* player, GameObject* object) {
         if (afw::busy() && object != m_anticheatSpike) {
             auto& s = afw::state();
-            if (!s.dead) { s.dead = true; s.deathTick = s.tick; }
+            if (!s.dead) {
+                if(s.mode==afw::Mode::Analyze && s.phase==afw::routePhase)
+                    afw::routeCollision(player && player==m_player2);
+                s.dead = true; s.deathTick = s.tick;
+            }
             return; // sin animacion ni stats
         }
         PlayLayer::destroyPlayer(player, object);

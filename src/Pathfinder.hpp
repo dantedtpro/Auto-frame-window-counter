@@ -15,6 +15,13 @@ constexpr int minEdge=12, minPress=32;
 
 inline bool human(Events const& e) {
     if(e.size()>20000) return false;
+    // Reject a repeating two-click cycle with alternating intervals too.
+    for(std::size_t i=12;i<e.size();i+=2) {
+        bool loop=true;
+        for(std::size_t j=i-7;j<=i;++j)
+            if(std::abs((e[j]-e[j-1])-(e[j-4]-e[j-5]))>1) {loop=false; break;}
+        if(loop) return false;
+    }
     int repeated=0, cadence=0;
     for(std::size_t i=0;i<e.size();++i) {
         if(e[i]<1 || (i && e[i]-e[i-1]<minEdge)) return false;
@@ -43,23 +50,72 @@ struct Trend {
         return now-(points.empty() ? 0. : points.back().seconds)>=12.;
     }
     double estimate(double now) const {
-        if(points.size()<3 || stalled(now)) return 0.;
+        if(points.size()<2 || stalled(now)) return 0.;
         double gain=points.back().fraction-points.front().fraction;
         double dt=points.back().seconds-points.front().seconds;
-        if(dt<4. || gain<.005) return 0.;
+        if(dt<2. || gain<.002) return 0.;
         return dt*(1.-points.back().fraction)/gain;
     }
 };
 
 struct Flight {
     int start=-1;
+    // Keep the longest contiguous suffix within one vertical unit.
+    struct Sample {int tick; float y;};
+    std::array<Sample,98> history{};
+    int head=0,count=0;
     float lo=0,hi=0;
     bool flat(int tick,float y,bool ship) {
-        if(!ship) { start=-1; return false; }
-        if(start<0) {start=tick; lo=hi=y;}
+        if(!ship) { start=-1; head=count=0; return false; }
+        if(count && history[(head+count-1)%98].tick==tick) return tick-start>=96;
+        if(count>=97) {head=(head+1)%98; --count;}
+        if(!count) lo=hi=y;
+        history[(head+count++)%98]={tick,y};
         lo=std::min(lo,y); hi=std::max(hi,y);
-        if(hi-lo>1.f) {start=tick;lo=hi=y;}
+        if(hi-lo>1.f) {
+            lo=hi=y;
+            int keep=1;
+            for(;keep<count;++keep) {
+                float v=history[(head+count-1-keep)%98].y;
+                if(std::max(hi,v)-std::min(lo,v)>1.f) break;
+                lo=std::min(lo,v); hi=std::max(hi,v);
+            }
+            head=(head+count-keep)%98;
+            count=keep;
+        }
+        start=history[head].tick;
         return tick-start>=96;
+    }
+};
+
+// A nominal solution must survive each adjacent timing independently.
+// Keep the last successful prefix only while all commands in its horizon match.
+struct Tolerance {
+    static constexpr int offsets[]={-2,2,-1,1};
+    Events base, previous;
+    std::size_t index=0, passed=0;
+    int variant=0;
+    bool active() const {return index<base.size();}
+    int until() const {return base[index]+144;}
+    void begin(Events const& e) {
+        auto mismatch=std::mismatch(e.begin(),e.end(),previous.begin(),previous.end());
+        auto common=std::size_t(mismatch.first-e.begin());
+        int boundary=std::min(common<e.size()?e[common]:1000000000,
+                              common<previous.size()?previous[common]:1000000000);
+        index=0;
+        while(index<std::min(common,passed) && e[index]+144<boundary) ++index;
+        base=previous=e;
+        passed=index;
+        variant=0;
+    }
+    bool trial(Events& e) const {
+        e=base;
+        e[index]+=offsets[variant];
+        return e[index]>=1 && (!index || e[index]>e[index-1]) &&
+               (index+1==e.size() || e[index]<e[index+1]);
+    }
+    void advance() {
+        if(++variant==4) {variant=0; passed=++index;}
     }
 };
 
@@ -68,8 +124,22 @@ struct Node {
     int death=0, cursor=0, margin=0;
     bool airborne=false;
     int stagnant=0;
+    double load=0;
+    int transition=-1;
+    int rewindIndex=0, reachedAt=0;
+    // Prefer a comfortable entry before comparing recent input density.
+    void measureLoad() {
+        load=0;
+        for(std::size_t i=edges.size();i>0;--i) {
+            int age=death-edges[i-1];
+            if(age>=144) break;
+            double cost=(i%2 ? 5. : 1.);
+            if(i>=3 && i%2 && edges[i-1]-edges[i-3]<48) cost+=5.;
+            load+=cost*(144-age)/144.;
+        }
+    }
     double score() const {
-        return death + margin*6. - cursor*1.5 - stagnant*27. - .75*edges.size();
+        return death + margin*24. - cursor*1.5 - stagnant*27. - load;
     }
 };
 
@@ -79,13 +149,51 @@ struct Planner {
     std::vector<Node> beam;
     std::set<Events> visited;
     std::size_t stored=0;
-    Events current, center;
+    Events current, center, guide;
+    struct Rejected {
+        Events inputs;
+        int through;
+    };
+    std::deque<Rejected> rejected;
+    // Only cache a failed timing test replayed from zero. A later
+    // suffix cannot change a collision that already occurred.
+    void rejectPrefix(Events const& base,int tick) {
+        auto end=std::upper_bound(base.begin(),base.end(),tick);
+        if(end==base.begin()) return;
+        if(rejected.size()>=32) rejected.pop_front();
+        rejected.push_back({Events(base.begin(),end),tick});
+    }
+    bool blocked(Events const& e) const {
+        for(auto const& bad:rejected) {
+            auto n=bad.inputs.size();
+            if(e.size()<n || (e.size()>n && e[n]<=bad.through) || e[n-1]!=bad.inputs.back()) continue;
+            if(std::equal(bad.inputs.begin(),bad.inputs.end(),e.begin())) return true;
+        }
+        return false;
+    }
+    std::vector<Node> fallback;
+    bool guided=false;
+    // Rejoin a recorded suffix only at a matching button state. Keep the
+    // unassisted candidate too if the recording fails further ahead.
+    bool resume(Events e) {
+        if(guide.empty() || e.empty()) return false;
+        auto first=std::upper_bound(guide.begin(),guide.end(),parentTick);
+        while(first!=guide.end() && ( (*first-e.back()<minEdge) ||
+              (std::size_t(first-guide.begin())%2 != e.size()%2) ||
+              (e.size()>=2 && e.size()%2==0 && *first-e[e.size()-2]<minPress))) ++first;
+        if(first==guide.end()) return false;
+        auto count=std::size_t(guide.end()-first);
+        if(e.size()+count>20000) return false;
+        e.reserve(e.size()+count);
+        for(;first!=guide.end();++first) e.push_back(*first);
+        return accept(std::move(e));
+    }
     int parentTick=0, edit=-1, check=0, target=0, margin=0;
     bool flying=false;
     int trials=0, parentDepth=0, parentCursor=0;
     static constexpr int width=28;
     bool accept(Events e) {
-        if(!human(e) || !visited.insert(e).second) return false;
+        if(blocked(e) || !human(e) || !visited.insert(e).second) return false;
         stored+=e.size()+1;
         if(stored>1500000 || visited.size()>50000) {
             visited.clear(); visited.insert(e); stored=e.size()+1;
@@ -96,29 +204,102 @@ struct Planner {
     void push(Events e,int tick,bool air,int safety,int stagnant=0) {
         if(tick<2) return;
         while(!e.empty() && e.back()>=tick) e.pop_back();
-        if(std::any_of(beam.begin(),beam.end(),[&](auto const& n){return n.edges==e && n.death==tick;})) return;
+        for(auto& n:beam) if(n.death==tick && n.edges==e) {
+            n.margin=std::max(n.margin,safety);
+            n.stagnant=std::min(n.stagnant,stagnant);
+            return;
+        }
         // Do not let variants dying on the same obstacle evict the whole frontier.
         if(stagnant && std::count_if(beam.begin(),beam.end(),[&](auto const& n){
             return n.stagnant && std::abs(n.death-tick)<=3;
         })>=4) return;
+        if(!stagnant && (fallback.empty() || tick>fallback.back().death+24)) {
+            if(fallback.size()>=4) fallback.erase(fallback.begin());
+            fallback.push_back({e,tick,0,safety,air,0});
+            fallback.back().reachedAt=trials;
+        }
         beam.push_back({std::move(e),tick,0,safety,air,stagnant});
+        beam.back().measureLoad();
         if(beam.size()>width) beam.erase(std::min_element(beam.begin(),beam.end(),
             [](auto const& a,auto const& b){return a.score()<b.score();}));
+    }
+    // A collision may be caused by the approach several jumps earlier.
+    // Shift one earlier hold as a unit, keeping later inputs unchanged.
+    // Interleave with local edits, without displacing their search budget.
+    bool earlier(Node& n) {
+        constexpr int shifts[]={-4,4,-10,10,-2,2};
+        int presses=(int(n.edges.size())+1)/2;
+        int depth=std::min(presses-1,12);
+        while(n.rewindIndex<depth*6) {
+            int i=n.rewindIndex++;
+            int back=1+(i/2)%depth;
+            int j=2*(presses-1-back);
+            int delta=shifts[2*(i/(2*depth))+i%2];
+            auto e=n.edges;
+            e[j]+=delta;
+            if(j+1<int(e.size())) e[j+1]+=delta;
+            if(!accept(std::move(e))) continue;
+            edit=j;
+            parentTick=n.death;
+            parentDepth=0;
+            parentCursor=80;
+            return true;
+        }
+        return false;
     }
     bool next() {
         static constexpr int ground[]={30,44,18,56,10,68,24,36,5,80,14,50,96,62,21,115};
         static constexpr int flight[]={18,28,12,40,54,8,22,33,48,65,4,80,15,36,60,100};
         static constexpr int fine[]={-4,4,-9,9,-16,16,-25,25,-1,1,-2,2,-6,6,-12,12};
-        while(!beam.empty()) {
+        // Try coordinated press/release changes before exhaustively
+        // sweeping single edges. This can clear two close obstacles even
+        // if editing only the first still dies at the original collision.
+        while(!beam.empty() || !fallback.empty()) {
+            if(!fallback.empty() && (beam.empty() || (trials-fallback.back().reachedAt>=12 && trials%5==2))
+                && earlier(fallback.back())) return true;
+            if(!fallback.empty() && (beam.empty() ||
+               (fallback.back().cursor<48 && trials%4==3))) {
+                auto& n=fallback.back();
+                int i=n.cursor++;
+                if(i>=384) {fallback.pop_back(); continue;}
+                parentTick=n.death; parentDepth=0; parentCursor=80;
+                int gap=32+(i/8*17)%65;
+                int at=n.death-gap-6-(i%8)*7-(i/64)*2;
+                if(at<1) continue;
+                auto e=n.edges;
+                while(!e.empty() && e.back()>at-minEdge) e.pop_back();
+                if(e.size()%2) e.pop_back();
+                edit=int(e.size());
+                e.push_back(at);
+                e.push_back(at+12+(i*7)%(gap-23));
+                e.push_back(at+gap);
+                if(i%2) e.push_back(at+gap+14+i%21);
+                if(accept(std::move(e))) return true;
+                continue;
+            }
             auto it=std::max_element(beam.begin(),beam.end(),
                 [](auto const& a,auto const& b){return a.score()<b.score();});
-            if(it->cursor>= (it->stagnant ? 80 : 464)) {beam.erase(it); continue;}
+            if(it->cursor>= (it->stagnant ? 32 : 464)+(it->transition>=0?12:0)) {beam.erase(it); continue;}
             int k=it->cursor++;
+            bool approach=it->transition>=0 && k>=12 && k<24;
+            if(it->transition>=0 && k>=24) k-=12;
             parentCursor=k;
             auto e=it->edges;
             parentTick=it->death;
             parentDepth=it->stagnant;
-            if(k>=80) {
+            // Change the approach to a forced movement, not just the exit.
+            // Longer robot holds and dash entries can start before the
+            // normal collision-centred sweep.
+            if(approach) {
+                static constexpr int leads[]={24,48,72,96,144,208};
+                int at=it->transition-leads[(k-12)/2];
+                if(at<1) continue;
+                while(!e.empty() && e.back()>at-minEdge) e.pop_back();
+                edit=int(e.size());
+                e.push_back(at);
+                if(edit%2==0 && k%2==0)
+                    e.push_back(at+std::max(minEdge,it->transition-at-8));
+            } else if(k>=80) {
                 // Sweep all missing one-tick offsets. Replace the tail rather
                 // than stacking another correction on the same failed jump.
                 int lead=1+(((k-80)/2)*37)%192;
@@ -145,7 +326,14 @@ struct Planner {
                 if(edit%2==0 && k%3!=2)
                     e.push_back(at+12+(at+int(e.size())*7+k*11)%25);
             }
-            if(e[edit]>=parentTick || !accept(std::move(e))) continue;
+            if(e[edit]>=parentTick) continue;
+            if(k<48 && !guide.empty() && !guided && resume(e)) {
+                --it->cursor;
+                guided=true;
+                return true;
+            }
+            guided=false;
+            if(!accept(std::move(e))) continue;
             return true;
         }
         return false;
@@ -178,6 +366,16 @@ struct Planner {
         return false;
     }
     int horizon() const {return std::min(parentTick+72,target-1);}
+    // Always test both sides. A lucky offset must not bypass the other side.
+    bool finishProbe(int tick) {
+        if(tick<horizon()) return false;
+        observed(true);
+        return true;
+    }
+    void probeFailure(int tick,bool air) {
+        if(tick>parentTick+8 && tick!=target) push(current,tick,air,0);
+        observed(tick>horizon());
+    }
     void observed(bool safe) {margin+=safe; ++check;}
 };
 }

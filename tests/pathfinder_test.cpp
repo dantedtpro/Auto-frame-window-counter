@@ -42,6 +42,73 @@ int main(){
     assert(t.estimate(8)>0 && t.stalled(21) && t.estimate(21)==0);
     t.observe(1200,.29);
     assert(!t.stalled(1200) && t.estimate(1200)==0);
+    Planner guided;
+    guided.guide={80,100,210,235,275,300};
+    guided.push({},120,false,0);
+    assert(guided.next() && guided.current==Events({90,124,210,235,275,300}));
+    assert(guided.next() && guided.current.size()==2);
+    Planner paired;
+    paired.push({},300,false,0);
+    bool pairFound=false;
+    for(int i=0;i<8 && paired.next();++i) {
+        ++paired.trials;
+        assert(human(paired.current));
+        if(paired.current.size()>=3) {pairFound=true;break;}
+        paired.failed(300,false);
+    }
+    assert(pairFound);
+    Planner preference;
+    preference.push({10,32},150,false,0);
+    preference.push({20,42},145,false,2);
+    assert(preference.next() && preference.parentTick==145);
+    Planner entry;
+    entry.push({30,48,67,80,99,113,131,144},150,false,2);
+    entry.push({40,57},150,false,0);
+    assert(entry.next() && entry.current.front()==30);
+    Planner continuation;
+    continuation.parentTick=120;
+    continuation.edit=0;
+    continuation.current={90,112};
+    continuation.failed(184,false);
+    assert(continuation.probe());
+    assert(continuation.finishProbe(184) && continuation.check==2);
+    assert(continuation.probe() && continuation.current.front()==93);
+    assert(continuation.finishProbe(192) && !continuation.probe());
+    assert(continuation.beam.front().margin==2);
+    assert(!human({1,16,37,58,90,105,126,147,179,194,215,236,268}));
+    Tolerance audit;
+    audit.begin({40,68,300});
+    Events shifted;
+    for(int i=0;i<8;++i){assert(audit.trial(shifted));audit.advance();}
+    audit.begin({40,68,310});
+    assert(audit.index==2);
+    audit.begin({40,65,310});
+    assert(audit.index==0);
+    Planner approach;
+    approach.push({},650,false,0);
+    approach.beam.front().transition=500;
+    approach.beam.front().cursor=22;
+    assert(approach.next() && approach.current==Events({292,492}));
+    Planner rewind;
+    Events old={60,80,160,186,348,370,428,455};
+    rewind.push(old,500,false,0);
+    bool earlierFound=false;
+    for(int n=0;n<32;++n) {
+        ++rewind.trials;
+        assert(rewind.next());
+        if(rewind.current==Events({56,76,160,186,348,370,428,455})) {
+            assert(rewind.edit==0 && rewind.parentTick==500);
+            earlierFound=true;
+            break;
+        }
+        rewind.failed(500,false);
+    }
+    assert(earlierFound);
+    Planner prune;
+    prune.rejectPrefix({40,60,300,320},180);
+    assert(!prune.accept({40,60,220,240}));
+    assert(prune.accept({40,60,180,200}));
+    assert(prune.accept({41,60,220,240}));
     Planner blocked;
     assert(blocked.accept({}));
     blocked.failed(300,false);
