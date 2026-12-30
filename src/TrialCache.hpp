@@ -15,6 +15,7 @@ struct Key {
     int end = 0;
     double settle = 0;
     std::array<std::pair<std::size_t,double>,4> edits{};
+    bool offCenter=false;
     auto operator<=>(Key const&) const = default;
 };
 // Hash the exact trial under one immutable macro and settings snapshot.
@@ -23,7 +24,7 @@ struct KeyHash {
     std::size_t operator()(Key const& k) const noexcept {
         std::size_t h=std::hash<double>{}(k.settle);
         auto mix=[&](std::size_t v){h^=v+0x9e3779b9u+(h<<6)+(h>>2);};
-        mix(k.end);
+        mix(k.end); mix(k.offCenter);
         for(auto const& [index,time]:k.edits) {
             if(!index) break;
             mix(index); mix(std::hash<double>{}(time));

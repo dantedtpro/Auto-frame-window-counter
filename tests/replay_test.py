@@ -3,6 +3,10 @@ from pathlib import Path
 import subprocess, tempfile
 session=Path('src/Session.cpp').read_text()
 hooks=Path('src/Hooks.cpp').read_text()
+# Static ordering checks only. FMOD playback still requires GD.
+card=Path('src/Visuals.cpp').read_text().split('void showProjectionCard(',1)[1].split('\n}',1)[0]
+assert card.index('parent->addChild(card') < card.index('playSong();') < card.index('introLeft =')
+assert '!afw::state().framegaps) afw::playSong();' in hooks
 header=Path('src/Session.hpp').read_text()
 def cut(source,start,end):
     i=source.index(start)
@@ -76,6 +80,10 @@ int main(){
     s.gapKey--;s.mapsOutdated=true;step();assert(stops==4);
     s.mapsOutdated=false;s.completed=false;s.dead=true;step();
     assert(cards==2 && !s.dead && s.framegaps);
+    s.projection=false;s.completed=true;s.tick=47;step();
+    assert(cards==3 && !s.completed && !s.tick);
+    s.projection=false;s.gapSpans.clear();s.dead=true;step();
+    assert(cards==3 && stops==5);
     s={};s.mode=Mode::Record;
     Hook h;CheckpointObject cp;
     s.cur.inputs={{101,1,true,true}};

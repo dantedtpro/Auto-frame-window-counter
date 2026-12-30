@@ -132,6 +132,52 @@ int main(){
         rewind.failed(500,false);
     }
     assert(earlierFound);
+    Planner joint;
+    Node jointBase{{40,64,120,152},230};
+    assert(joint.coupled(jointBase));
+    assert(joint.current==Events({37,61,123,155}));
+    assert(human(joint.current));
+    Planner dual;
+    dual.otherTrack({80,111});
+    assert(dual.accept({60,84}) && !dual.accept({60,84}));
+    dual.otherTrack({82,113});
+    assert(dual.accept({60,84}));
+    dual.otherTrack({80,111});
+    assert(!dual.accept({60,84}));
+    assert(usablePrefix({40,64,120,152,155,173})==jointBase.edges);
+    assert(balancedGuide({}).empty());
+    assert(balancedGuide({100,103})==Events({96,108}));
+    assert(balancedGuide({1,1,4,6})==Events({1,13,33,45}));
+    assert(balancedGuide({100,140,200,230})==Events({100,140,200,230}));
+    Events rhythm;
+    for(int i=0;i<128;++i) {
+        rhythm.push_back(40+i*32);
+        rhythm.push_back(52+i*32);
+    }
+    auto fitted=fitGuide(rhythm);
+    assert(fitted.size()==rhythm.size() && human(fitted));
+    assert(fitGuide(fitted)==fitted);
+    // Both edges must land inside their five-tick intervals before
+    // the collision changes. Count discovery separately from verification.
+    int pairs=0,work=0;
+    for(int i=0;i<64;++i) {
+        Planner search;
+        assert(search.accept({}));
+        search.failed(300,false);
+        int a=119+i*43%80,b=218+i*17%74;
+        while(search.trials<4096) {
+            if(!search.next(32)) {if(search.yielded)continue;break;}
+            ++search.trials;
+            auto const& e=search.current;
+            if(e.size()>=2 && std::abs(e[0]-a)<=2 && std::abs(e[1]-b)<=2) {
+                ++pairs;break;
+            }
+            search.failed(300,false);
+        }
+        work+=search.trials;
+    }
+    std::cout<<pairs<<"/64 joint targets, "<<work<<" trials"<<std::endl;
+    assert(pairs==64);
     Planner prune;
     prune.rejectPrefix({40,60,300,320},180);
     assert(!prune.accept({40,60,220,240}));

@@ -5,6 +5,14 @@
 struct Input { double time; int button=1; bool p1=true, down=true, practiceSeam=false; };
 int main() {
     using namespace afw::plan;
+    AnalysisTime eta;
+    eta.press.add(40);
+    assert(eta.remaining(243,244,1028)==-1);
+    eta={};
+    for(int i=0;i<10;++i){eta.press.add(2.);eta.release.add(.5);}
+    for(int i=0;i<37;++i) eta.map.add(.25);
+    assert(eta.remaining(100,80,40)==250);
+    assert(eta.remaining(0,0,20)==5);
     std::vector<int> choices;
     int total = 0;
     for (int click=0; click<450; ++click) {

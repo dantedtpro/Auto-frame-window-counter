@@ -75,6 +75,75 @@ inline bool human(Events const& e) {
     return true;
 }
 
+// The constraints in human() are prefix-closed. A bad late spam burst
+// should not discard a long usable opening from the guide.
+inline Events usablePrefix(Events e) {
+    if(human(e)) return e;
+    std::size_t lo=0,hi=e.size();
+    while(lo+1<hi) {
+        auto mid=(lo+hi)/2;
+        if(human(Events(e.begin(),e.begin()+mid))) lo=mid;
+        else hi=mid;
+    }
+    e.resize(lo);
+    return e;
+}
+
+// Repair the guide only. A run of rapid taps becomes a mechanical train
+// after enforcing the spacing limits. Keep later landmarks instead of
+// discarding everything after the first rejected cadence. Only the last
+// 13 edges can participate in a new rhythm violation.
+inline Events fitGuide(Events const& source) {
+    if(human(source)) return source;
+    Events fitted;
+    fitted.reserve(std::min<std::size_t>(source.size(),20000));
+    Events tail;
+    tail.reserve(16);
+    for(int original:source) {
+        auto n=fitted.size();
+        if(n==20000 || original<=0 || original>100000000) break;
+        int first=n ? fitted.back()+minEdge : 1;
+        if(n>=2 && n%2==0) first=std::max(first,fitted[n-2]+minPress);
+        int target=std::max(first,original);
+        auto start=n>12 ? (n-12)/2*2 : 0;
+        tail.assign(fitted.begin()+start,fitted.end());
+        tail.push_back(target);
+        for(int j=0;j<=24;++j) {
+            int at=target+(j%2 ? -(j+1)/2 : j/2);
+            if(at<first) continue;
+            tail.back()=at;
+            if(human(tail)) {fitted.push_back(at);break;}
+        }
+        if(fitted.size()==n) break;
+    }
+    return human(fitted)?fitted:usablePrefix(fitted);
+}
+
+// A forward-only adjustment shifts the entire debt onto the last tap
+// of a burst. Compute the smallest symmetric radius admitting the spacing
+// constraints, then project each command into its feasible interval.
+// Cadence filtering still runs afterwards and may need a few more ticks.
+inline Events balancedGuide(Events const& raw) {
+    if(human(raw)) return raw;
+    if(raw.size()>20000 || std::any_of(raw.begin(),raw.end(),[](int t){return t<1 || t>100000000;})) return {};
+    Events latest=raw;
+    for(auto i=raw.size();i-->0;) {
+        if(i+1<raw.size()) latest[i]=std::min(latest[i],latest[i+1]-minEdge);
+        if(i%2==0 && i+2<raw.size()) latest[i]=std::min(latest[i],latest[i+2]-minPress);
+    }
+    int radius=std::max(0,1-latest.front());
+    for(std::size_t i=0;i<raw.size();++i)
+        radius=std::max(radius,(raw[i]-latest[i]+1)/2);
+    Events e;
+    e.reserve(raw.size());
+    for(std::size_t i=0;i<raw.size();++i) {
+        int lo=i?e.back()+minEdge:1;
+        if(i>=2 && i%2==0) lo=std::max(lo,e[i-2]+minPress);
+        e.push_back(std::clamp(raw[i],lo,latest[i]+radius));
+    }
+    return fitGuide(e);
+}
+
 // Measured advances after the initial seed. A plateau has no finite ETA.
 struct Trend {
     double first=0, last=0, initial=0, best=0, resumed=0;
@@ -190,14 +259,16 @@ struct Node {
 struct History {
     using Block=std::array<int,32>;
     std::map<std::pair<unsigned,Block>,unsigned> blocks;
-    std::set<unsigned> ends;
+    std::set<std::pair<unsigned,unsigned>> ends;
     // Cache the exact path through the prefix tree. Reuse whole unchanged
     // blocks only. The partially filled last block is always interned again.
     Events previous;
+    unsigned lastId=0;
     std::vector<unsigned> chain{0};
     unsigned intern(Events const& e,std::size_t n) {
         auto count=std::min(n,previous.size());
         auto common=std::size_t(std::mismatch(e.begin(),e.begin()+count,previous.begin()).first-e.begin());
+        if(common==n && n==previous.size()) return lastId;
         auto start=common/32*32;
         chain.resize(start/32+1);
         previous.resize(start);
@@ -210,9 +281,9 @@ struct History {
             id=blocks.try_emplace(std::make_pair(id,b),unsigned(blocks.size()+1)).first->second;
             if(length==32) chain.push_back(id);
         }
-        return id;
+        return lastId=id;
     }
-    bool add(Events const& e) {return ends.insert(intern(e,e.size())).second;}
+    bool add(Events const& e,unsigned context=0) {return ends.emplace(context,intern(e,e.size())).second;}
 };
 
 // A timing result covers exactly the commands through its horizon, in
@@ -242,7 +313,12 @@ struct TimingCache {
 // Adjacent offsets probe timing tolerance using the same GD simulation.
 struct Planner {
     std::vector<Node> beam;
-    History visited;
+    History visited,partners;
+    unsigned context=0;
+    void otherTrack(Events const& other) {
+        if(partners.blocks.size()>48000) {partners={};visited={};}
+        context=partners.intern(other,other.size());
+    }
     Events current, center, guide;
     struct Rejected {
         Events inputs;
@@ -279,6 +355,77 @@ struct Planner {
         }
     }
     std::vector<Node> fallback;
+    // The beam can evict a useful entrance before a two-edge timing
+    // combination ever improves the death tick. Keep one independent seed.
+    Events entrance;
+    int jointAt=0,cell=0,roll=0,lastWide=-1;
+    // Relative offsets of recent successful holds. They are suggestions
+    // only: every new application goes through the ordinary GD trials.
+    std::deque<std::pair<int,int>> patterns;
+    int pattern=0;
+    void savePattern(Events const& e) {
+        if(!jointAt) return;
+        auto n=std::size_t(std::lower_bound(e.begin(),e.end(),jointAt)-e.begin());
+        if(n<2 || n%2 || e[n-2]<jointAt-192) return;
+        auto pair=std::pair{jointAt-e[n-2],jointAt-e[n-1]};
+        std::erase(patterns,pair);
+        patterns.push_front(pair);
+        if(patterns.size()>5) patterns.pop_back();
+    }
+    bool reusePattern() {
+        if(patterns.empty() || pattern>=int(patterns.size())*9) return false;
+        constexpr int changes[][2]={{0,0},{-4,-4},{4,4},{-4,0},{4,0},{0,-4},{0,4},{-4,4},{4,-4}};
+        auto [a,b]=patterns[pattern%patterns.size()];
+        auto shift=changes[pattern++/patterns.size()];
+        int press=jointAt-a+shift[0],release=jointAt-b+shift[1];
+        auto end=std::upper_bound(entrance.begin(),entrance.end(),press-minEdge);
+        auto n=std::size_t(end-entrance.begin()) & ~std::size_t{1};
+        Events e(entrance.begin(),entrance.begin()+n);
+        e.push_back(press);e.push_back(release);
+        if(!accept(std::move(e))) return false;
+        edit=int(n);parentTick=jointAt;parentDepth=0;parentCursor=80;
+        return true;
+    }
+    static constexpr int side=39;
+    // Stratify both axes. Each pass pairs every press cell with a different
+    // release cell. All pairs are covered once in 39 passes, in bounded slices.
+    bool jointSweep(int& budget) {
+        while(cell<side*side && budget>0) {
+            --budget;
+            int k=cell++, x=(k%side*17+5)%side, y=(x*11+k/side*16+3)%side;
+            int press=jointAt-3-x*5,release=jointAt-3-y*5;
+            if(press<1 || release-press<minEdge) continue;
+            auto end=std::upper_bound(entrance.begin(),entrance.end(),press-minEdge);
+            auto keep=std::size_t(end-entrance.begin()) & ~std::size_t{1};
+            if(keep && press-entrance[keep-2]<minPress) continue;
+            Events e(entrance.begin(),entrance.begin()+keep);
+            e.push_back(press);e.push_back(release);
+            if(!accept(std::move(e))) continue;
+            edit=int(keep);parentTick=jointAt;parentDepth=0;parentCursor=80;
+            return true;
+        }
+        return false;
+    }
+    // Variable-length rollouts, with a progressively earlier restart.
+    // The anchor is an input prefix, never a copied or approximate GD state.
+    bool rollout() {
+        unsigned n=unsigned(roll++);
+        int reach=std::min(1440,144+int(n/6)*48);
+        int first=std::max(1,jointAt-48-int((n*73+13)%reach));
+        auto end=std::upper_bound(entrance.begin(),entrance.end(),first-minEdge);
+        Events e(entrance.begin(),end);
+        int changed=int(e.size());
+        unsigned r=0x9e3779b9u*(n+1);
+        for(int t=first;t<jointAt+48 && e.size()<20000;) {
+            if(e.size()>=2 && e.size()%2==0) t=std::max(t,e[e.size()-2]+minPress);
+            e.push_back(t);
+            r^=r<<13;r^=r>>17;r^=r<<5;
+            t+=minEdge+int(r%(n%3==0?61:25));
+        }
+        if(changed>=int(e.size()) || !accept(std::move(e))) return false;
+        edit=changed;parentTick=jointAt;parentDepth=0;parentCursor=80;
+        return true;
+    }
     bool guided=false;
     // Spread flight and ground starts across different lead times.
     // Focus on the last useful approach when the next obstacle behaves
@@ -325,11 +472,12 @@ struct Planner {
     // The first sweep samples one point in every five-tick interval.
     // A second pass tries holding through the collision. Wider sweeps
     // and single-tick changes remain available after this pass.
-    bool explore(Node& n) {
+    bool explore(Node& n,int& budget) {
         int span=std::min(n.death-1,192);
         int cells=(span+4)/5;
         if(!cells) return false;
-        while(n.scan<2*cells+1) {
+        while(n.scan<2*cells+1 && budget>0) {
+            --budget;
             int k=n.scan++;
             int lead=learned[n.airborne];
             if(k) {
@@ -358,13 +506,12 @@ struct Planner {
     }
     static constexpr int width=28;
     bool accept(Events e) {
-        if(blocked(e) || !human(e) || !visited.add(e)) return false;
+        if(blocked(e) || !human(e) || !visited.add(e,context)) return false;
         // Bound pathological memory use. Retain the active frontier on
         // rollover, including the candidate just accepted.
-        if(visited.blocks.size()>300000) {
+        if(visited.blocks.size()>300000 || visited.ends.size()>300000) {
             visited={};
-            for(auto const& node:beam) visited.add(node.edges);
-            visited.add(e);
+            visited.add(e,context);
         }
         current=std::move(e);
         return true;
@@ -373,6 +520,10 @@ struct Planner {
         if(tick<2) return;
         if(tick>furthest) {furthest=tick;lastGain=trials;}
         while(!e.empty() && e.back()>=tick) e.pop_back();
+        if(tick>jointAt) {
+            if(tick>=jointAt+36 && (cell>0 || !patterns.empty())) savePattern(e);
+            jointAt=tick;entrance=e;cell=roll=pattern=0;
+        }
         for(auto& n:beam) if(n.death==tick && n.edges==e) {
             n.margin=std::max(n.margin,safety);
             n.stagnant=std::min(n.stagnant,stagnant);
@@ -433,10 +584,43 @@ struct Planner {
         parentTick=n.death;parentDepth=0;parentCursor=80;
         return accept(std::move(e));
     }
+    // Vary two holds jointly. Changing either one alone can fail on
+    // the same obstacle, leaving a greedy search with no better parent.
+    int coupledCursor=0,lastCoupled=-1;
+    bool coupled(Node const& n) {
+        auto presses=int((n.edges.size()+1)/2);
+        if(presses<2) return false;
+        static constexpr int shifts[]={-3,3,-6,6,-1,1,-10,10,-16,16};
+        for(int attempt=0;attempt<4;++attempt) {
+            int k=coupledCursor++;
+            int a=2*(presses-2-(k/100)%std::min(presses-1,5)), b=2*(presses-1);
+            auto e=n.edges;
+            int first=shifts[k%10],last=shifts[(k%10+1+k/10)%10];
+            e[a]+=first;
+            e[a+1]+=first;
+            e[b]+=last;
+            if(b+1<int(e.size())) e[b+1]+=last;
+            if(!accept(std::move(e))) continue;
+            edit=a;parentTick=n.death;parentCursor=80;parentDepth=0;
+            return true;
+        }
+        return false;
+    }
     bool yielded=false;
     bool next(int budget=1000000) {
         yielded=false;
         lastLead=0;
+        if(budget>0 && trials-lastGain>=1 && trials%3==1 && reusePattern()) return true;
+        if(jointAt && trials-lastGain>=80 && lastWide!=trials) {
+            if(trials%13==0 && rollout()) {lastWide=trials;return true;}
+            if(trials%4!=1 && jointSweep(budget)) {lastWide=trials;return true;}
+            if(budget<=0) {yielded=true;return false;}
+            lastWide=trials;
+        }
+        if(!fallback.empty() && trials-lastGain>=20 && trials%4==0 && trials%5!=2 && lastCoupled!=trials) {
+            lastCoupled=trials;
+            if(coupled(fallback.back())) return true;
+        }
         if(trials-lastGain>=96 && retreat()) return true;
         static constexpr int ground[]={30,44,18,56,10,68,24,36,5,80,14,50,96,62,21,115};
         static constexpr int flight[]={18,28,12,40,54,8,22,33,48,65,4,80,15,36,60,100};
@@ -454,7 +638,10 @@ struct Planner {
                 if(n.airborne && age>=8 && age%5==3 && corridor(n,age/5)) return true;
                 if((age==0 && learned[n.airborne] && n.scan==0) ||
                    (age>=2 && age%5!=2 && age%8!=3)) {
-                    if(explore(n)) return true;
+                    if(explore(n,budget)) return true;
+                    if(budget<=0 && n.scan<2*((std::min(n.death-1,192)+4)/5)+1) {
+                        yielded=true;return false;
+                    }
                 }
             }
             if(!fallback.empty() && (beam.empty() || (trials-fallback.back().reachedAt>=12 && trials%5==2))
@@ -540,12 +727,16 @@ struct Planner {
             if(!accept(std::move(e))) continue;
             return true;
         }
+        if(jointAt && trials>=80 && cell<side*side) {
+            if(jointSweep(budget)) return true;
+            yielded=cell<side*side;
+        }
         return false;
     }
     void failed(int tick,bool air) {
         if(edit>=0 && tick>=parentTick+48 && lastLead>0 && lastLead<=192)
             learned[lastAir]=lastLead;
-        if(edit<0 || tick<parentTick+36 || current.empty()) {
+        if(edit<0 || tick<parentTick+36 || std::size_t(edit)>=current.size()) {
             int depth=(edit<0 || tick>=parentTick+8) ? 0 : parentDepth+1;
             if((!depth || (depth<=2 && parentCursor<24)) && (edit<0 || tick>=parentTick-8))
                 push(current,tick,air,0,depth);

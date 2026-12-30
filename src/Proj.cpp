@@ -104,6 +104,25 @@ static std::filesystem::path projPath(GJGameLevel* level) {
     return saveDir() / fmt::format("proj5-{}-{}.bin", level->m_levelID.value(), gaps::nameKey(std::string(level->m_levelName)));
 }
 
+// Keep older map generations addressable when a different profile is saved.
+static std::filesystem::path archiveMap(uint64_t generation) {
+    return saveDir()/"analysis-maps"/(std::to_string(generation)+".bin");
+}
+static bool archivePair(GJGameLevel* level,uint64_t generation) {
+    if(!generation) return true;
+    namespace fs=std::filesystem;
+    std::error_code ec;
+    auto dest=archiveMap(generation);
+    fs::create_directories(dest.parent_path(),ec);
+    if(ec) return false;
+    for(auto ext:{".bin",".gaps"}) {
+        dest.replace_extension(ext);
+        if(fs::exists(dest,ec)) continue;
+        if(!fs::copy_file(projPath(level).replace_extension(ext),dest,fs::copy_options::none,ec)) return false;
+    }
+    return true;
+}
+
 // Keep the two legacy percentile slots for binary compatibility.
 void projBuild(GJGameLevel* level) {
     auto& s = state();
@@ -124,7 +143,8 @@ void projBuild(GJGameLevel* level) {
     ByteVector bytes(s.proj.size() * sizeof(State::Slice));
     std::memcpy(bytes.data(), s.proj.data(), bytes.size());
     // Bind the sidecar to both the exact projection bytes and the saved report.
-    (void) utils::file::writeBinary(utf(projPath(level)), bytes);
+    auto base=projPath(level);
+    auto written=utils::file::writeBinary(utf(base),bytes).isOk();
     s.gapKey=gaps::identity(s.macro);
     s.gapGeneration=static_cast<uint64_t>(std::chrono::system_clock::now().time_since_epoch().count());
     auto keyStart=bytes.size();
@@ -135,17 +155,24 @@ void projBuild(GJGameLevel* level) {
     bytes.resize(offset + s.gapSpans.size() * sizeof(gaps::Span));
     if (!s.gapSpans.empty())
         std::memcpy(bytes.data() + offset, s.gapSpans.data(), bytes.size() - offset);
-    (void) utils::file::writeBinary(utf(projPath(level).replace_extension(".gaps")), bytes);
+    if(!written || !utils::file::writeBinary(utf(base.replace_extension(".gaps")),bytes).isOk() ||
+       !archivePair(level,s.gapGeneration))
+        Notification::create("Frame Gaps could not be archived",NotificationIcon::Error)->show();
 }
 
-void projLoad(GJGameLevel* level) {
+void projLoad(GJGameLevel* level,uint64_t generation) {
     projClear();
     if(state().mapsOutdated) return;
-    auto res = utils::file::readBinary(utf(projPath(level)));
+    auto path=projPath(level);
+    std::error_code ec;
+    bool archived=generation && std::filesystem::exists(archiveMap(generation),ec) &&
+        std::filesystem::exists(archiveMap(generation).replace_extension(".gaps"),ec);
+    if(archived) path=archiveMap(generation);
+    auto res = utils::file::readBinary(utf(path));
     if (!res) return;
     auto bytes = res.unwrap();
     if (bytes.empty() || bytes.size() % sizeof(State::Slice)) return;
-    auto extra = utils::file::readBinary(utf(projPath(level).replace_extension(".gaps")));
+    auto extra = utils::file::readBinary(utf(path.replace_extension(".gaps")));
     if (extra) {
         auto data = extra.unwrap();
         auto offset=bytes.size()+sizeof(state().gapKey)+sizeof(state().gapGeneration);
@@ -169,6 +196,7 @@ void projLoad(GJGameLevel* level) {
             projClear();return;
         }
     }
+    if(!archived && state().gapGeneration) (void)archivePair(level,state().gapGeneration);
 }
 
 // si saliste del camino seguro: cuanto antes de morir y hacia donde (sirve sin importar tu patron de clicks)

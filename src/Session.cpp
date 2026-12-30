@@ -30,6 +30,7 @@ static void notify(std::string const& text) {
 void startAttempt() {
     auto& s = state();
     s.heard=-1;
+    s.deathPercent=-1; s.finishTick=-1;
     s.restoredAt=-1; s.restoredInputs=0; s.fullStep=0;
     s.tick = 0; s.from = 0; s.accum = 0; s.next = 0;
     if (s.mode != Mode::Analyze) for (auto& r : s.results) r.hit = false;
@@ -276,7 +277,12 @@ void stopBusy(char const* msg) {
     if (s.restore) {
         s.results = s.backup; s.restore = false; s.temporary = false;
         projClear(); // el camino seguro anterior tambien vuelve
-        if (auto layer = activeLayer()) projLoad(layer->m_level);
+        s.cutRun=s.previousCut;s.cutPercent=s.previousPercent;
+        if (auto layer = activeLayer(); layer && s.previousMap) {
+            s.mapsOutdated=false;
+            projLoad(layer->m_level,s.previousMap);
+            if(s.gapGeneration!=s.previousMap) projClear();
+        }
     }
     finishVideo();
     fastClear();
@@ -364,6 +370,8 @@ static bool prepare() {
     if (s.measured.empty()) {
         for (size_t i = 0; i < in.size(); ++i)
             if (!skip(in[i])) s.measured.push_back(i);
+        s.pressPrefix.assign(1,0);
+        for(auto i:s.measured) s.pressPrefix.push_back(s.pressPrefix.back()+in[i].down);
     }
     while(s.index<in.size()) {
         auto const& e=in[s.index];
@@ -442,6 +450,11 @@ static constexpr int ADAPT[] = {0, -1, 1};
 static int deadline() {
     auto& s = state();
     int last = s.macro.completed ? s.macro.end : s.macro.end - 1;
+    if(s.full && !s.cutRun && (s.phase==5 || s.phase==6 || (s.phase==4 && s.fixing))) {
+        // An imported duration may be just the last command plus one second.
+        // Wait for the native finish, with a bounded tail for stalled levels.
+        return s.macro.completed ? std::min(s.macro.end,100000000)+14400 : s.macro.end;
+    }
     if (s.phase == 4 && s.quick) return std::min(s.end, last);
     if (s.phase >= 4 && s.phase != 8 && s.phase != 10) return last;
     if (s.phase == 3) return std::min(s.goal, last);
@@ -504,6 +517,7 @@ static void launch() {
     bool timing = (s.phase == 0 || s.phase == 2) && !fastChecking();
     s.centeredRoute = s.phase == 2 && s.cands[s.counts.size()] == 0;
     if (s.phase == 7) {
+        if(!s.retryRoute) s.mapAt=std::chrono::steady_clock::now();
         auto const& probe=s.probes[s.probeAt];
         // Keep original ties first. Copy each unmodified range just once
         // even for a pair of taps, without shifting the entire suffix.
@@ -608,8 +622,10 @@ static void launch() {
     if (timing) {
         if(s.phase==2) base = s.macro.inputs[s.follow].time;
         bool repeating=s.phase==2 && s.repeatStart!=0;
-        bool allow = !repeating && !s.adapt && s.search->offset != 0 &&
-                     (s.phase == 0 || s.centeredRoute);
+        // Retries can generate exactly the same queue (notably a flight
+        // hold that was already shifted). Reuse only identical edits,
+        // deadlines and settle times. Never cache repeated-note samples.
+        bool allow = !repeating && s.search->offset != 0;
         if(s.cache.lo<s.cache.hi) {
             // Sorting a crossed release past the next press would turn
             // two jumps into one. Check changed edges before sorting.
@@ -627,6 +643,8 @@ static void launch() {
             }
         }
         s.settle = s.cache.finish(s.macro.inputs,s.queue,base,s.trialEnd,allow);
+        // Off-center probes supply no map samples. Never let one replace a map trial.
+        s.cache.key.offCenter=s.phase==2 && !s.centeredRoute;
         // Unedited note anchors already ran as part of the reference.
         // Keep ordinary offset-zero trials to collect and verify checkpoints.
         if (!repeating && ((s.phase==2 && s.centeredRoute) || (s.phase==0 && s.div>1)) && !s.search->offset &&
@@ -659,7 +677,12 @@ static void launch() {
 // se queda con la parte de la macro que funciona
 static bool truncateAt(int tick) {
     auto& s = state();
-    int percent = s.macro.end > 0 ? tick * 100 / s.macro.end : 0;
+    if(tick>=s.macro.end && s.cutRun) return false;
+    s.cutRun=true;
+    s.cutPercent=s.bestPercent;
+    auto where=s.cutPercent>=0 ? fmt::format("{:.2f}%",s.cutPercent) : fmt::format("tick {}",tick);
+    s.analysisNotice=fmt::format("Macro died at {} - analyzing only to {}",where,where);
+    notify(s.analysisNotice);
     std::erase_if(s.macro.inputs, [&](Input const& in) { return in.time >= tick; });
     s.cache={};
     s.measured.clear();
@@ -668,7 +691,9 @@ static bool truncateAt(int tick) {
     s.fixing = false;
     s.index = 0;
     if (s.macro.inputs.empty() || !prepare()) return false;
-    notify(fmt::format("The macro dies about {}% of the way. Only that part is measured", percent));
+    s.referenceThrough=-1;
+    s.refPos.clear();s.refHalf.clear();s.refLift.clear();
+    fastClear();
     afterAlign();
     return true;
 }
@@ -865,10 +890,13 @@ void toggleAnalysis() {
     s.div = 1;
     s.fixing = false;
     // si se cancela, vuelve el analisis que ya estaba
+    s.previousCut=s.cutRun;
+    s.previousPercent=s.cutPercent;
+    s.previousMap=s.gapGeneration;
     projClear();
     s.backup = s.temporary ? std::vector<Result>{} : s.results;
     s.restore = !s.backup.empty();
-    s.perClick = 0;
+    s.eta = {};
     s.clickAt = std::chrono::steady_clock::now();
     s.adapt = 0;
     s.temporary = s.wantTemporary;
@@ -889,6 +917,9 @@ void toggleAnalysis() {
     s.end = s.macro.end;
     s.full = true;
     s.feedback.clear();
+    s.cutRun=s.reportedDeath=false;
+    s.bestPercent=s.cutPercent=-1;
+    s.analysisNotice.clear();
     s.started = std::chrono::steady_clock::now();
     beginBusy(Mode::Analyze);
     if (!inEditor() && Mod::get()->getSettingValue<bool>("hide-level")) {
@@ -1045,7 +1076,7 @@ void togglePlayback() {
     if (!canStart(activeLayer())) return;
     // Normal play may have replaced the best run since the analysis.
     // Keep an explicitly imported macro selected.
-    if(!s.macro.imported && !s.analyzed.inputs.empty() && !s.mapsOutdated &&
+    if((s.cutRun || !s.macro.imported) && !s.analyzed.inputs.empty() && !s.mapsOutdated &&
        !s.gapSpans.empty() && gaps::identity(s.analyzed)==s.gapKey)
         s.macro=s.analyzed;
     if(s.wantProjection && gaps::identity(s.macro)!=s.gapKey) {
@@ -1060,6 +1091,36 @@ void togglePlayback() {
     if (s.projection) return showProjectionCard(activeLayer());
     if (Mod::get()->getSettingValue<bool>("intro")) showIntro(activeLayer());
     if (s.introLeft <= 0) playSong(); // sin pantalla de inicio arranca ya
+}
+
+static void observeReference(bool died) {
+    auto& s=state();
+    auto pl=PlayLayer::get();
+    double percent=s.deathPercent;
+    if(percent<0 && pl) percent=pl->getCurrentPercent();
+    if(!std::isfinite(percent) || percent<0) percent=-1;
+    else percent=std::min(percent,99.99);
+    if(died) {
+        if(s.phase!=6 || s.deathTick>s.bestTick) s.bestPercent=percent;
+        if(!s.reportedDeath) {
+            s.reportedDeath=true;
+            auto where=percent>=0 ? fmt::format("{:.2f}%",percent) : fmt::format("tick {}",s.deathTick);
+            notify(fmt::format("Macro died at {}. Checking playable range.",where));
+        }
+        return;
+    }
+    if(s.completed) {
+        s.macro.completed=true;
+        s.end=s.macro.end=std::max(1,s.finishTick>0?s.finishTick:s.tick);
+        s.trialEnd=s.macro.end;
+        s.analysisNotice=s.reportedDeath?"Adjusted macro reached 100%":"Macro reached 100%";
+    } else {
+        s.macro.completed=false;
+        s.end=s.macro.end=s.trialEnd;
+        auto where=percent>=0 ? fmt::format("{:.2f}%",percent) : fmt::format("tick {}",s.tick);
+        s.analysisNotice=fmt::format("No finish detected - analyzing only to {}",where);
+    }
+    if(s.phase!=6 || s.align==0) notify(s.analysisNotice);
 }
 
 // Despues de cada update del juego: termino la prueba?
@@ -1088,7 +1149,11 @@ void stepBusy(GJBaseGameLayer* layer) {
         if(std::none_of(s.queue.begin(),s.queue.begin()+std::min(s.next,s.queue.size()),matches) ||
            std::any_of(pending.begin(),pending.end(),matches)) s.invalidTiming=true;
     }
-    bool died = s.invalidTiming || (s.dead && s.deathTick < end);
+    bool initial=s.full && !s.cutRun && (s.phase==5 || s.phase==6 || (s.phase==4 && s.fixing));
+    bool died = s.invalidTiming || (s.dead && (initial || s.deathTick < end));
+    if(s.cutRun && s.phase==5 && died) s.bestPercent=s.deathPercent;
+    if(initial && (died || s.completed || s.tick>=end))
+        observeReference(died);
     if (!died && !s.completed && !s.converged && !s.dead && s.tick < end) return;
     if (!s.completed && !s.invalidTiming && !fastChecking())
         s.cache.remember({s.dead ? s.deathTick : -1, s.tick, s.converged});
@@ -1106,6 +1171,9 @@ void stepBusy(GJBaseGameLayer* layer) {
     if (!s.cache.hit) projEnd(!died);
 
     if (s.phase == 7) {
+        auto elapsed=std::chrono::steady_clock::now()-s.mapAt;
+        s.eta.map.add(std::chrono::duration<double>(elapsed).count());
+        s.clickAt+=elapsed;
         ++s.probeAt;
         s.phase = 0;
         if (s.index >= s.macro.inputs.size() && s.probeAt == s.probes.size()) return finish(layer);
@@ -1127,6 +1195,10 @@ void stepBusy(GJBaseGameLayer* layer) {
             return launch();
         }
         if (!truncateAt(s.bestTick)) return stopBusy("The macro dies right at the start: wrong level or physics");
+        return launch();
+    }
+    if(s.phase==5 && s.full && died) {
+        if(!truncateAt(s.deathTick)) return stopBusy("Macro died before any measurable input");
         return launch();
     }
     if (s.phase == 5) { // termino la pasada de referencia
@@ -1156,11 +1228,29 @@ void stepBusy(GJBaseGameLayer* layer) {
         if (s.phase == -1) return finish(layer);
         return launch();
     }
+    // In a displaced note trial, a physical death before the earliest
+    // legal follow-up precedes every possible input in this branch. Do not
+    // infer anything from invalid order, a skipped trial, or repeated samples.
+    if(s.phase==2 && died && s.dead && s.deathTick>=0 && !s.cache.hit &&
+       !s.invalidTiming && !s.repeatStart && !s.centeredRoute && s.search->allowOffCenter &&
+       s.search->offset==0 && s.search->ok.empty()) {
+        double first=s.macro.inputs[s.follow].time+double(s.search->lo)/s.div;
+        if(s.deathTick+1<std::floor(first)) s.search->done=true;
+    }
     // murio recien despues del siguiente click: probar reajustandolo, como haria un jugador
     if (s.phase == 0 && died && s.search->offset != 0) {
         size_t next = find(s.index, true);
         bool fly = s.macro.inputs[s.index].fly;
-        if (next < s.macro.inputs.size() && s.adapt + 1 < static_cast<int>(std::size(ADAPT)) &&
+        bool canAffect=true;
+        if(fly && s.dead && !s.invalidTiming && s.deathTick>=0 && next<s.macro.inputs.size()) {
+            auto earliest=next;
+            if(!s.adapt && s.macro.inputs[s.index].down)
+                earliest=std::min(next,find(s.index,false));
+            // Include the earlier of the nominal and moved release/press.
+            double first=s.macro.inputs[earliest].time+std::min(0.,double(s.search->offset)/s.div);
+            canAffect=s.deathTick+1>=std::floor(first);
+        }
+        if (canAffect && next < s.macro.inputs.size() && s.adapt + 1 < static_cast<int>(std::size(ADAPT)) &&
             (fly ? Mod::get()->getSettingValue<bool>("flex-flight")
                  : !s.invalidTiming && Mod::get()->getSettingValue<bool>("adapt-next") && s.deathTick > s.macro.inputs[next].time)) {
             ++s.adapt;
@@ -1316,7 +1406,7 @@ void stepBusy(GJBaseGameLayer* layer) {
         auto now = std::chrono::steady_clock::now();
         double took = std::chrono::duration<double>(now - s.clickAt).count();
         s.clickAt = now;
-        s.perClick = s.perClick > 0 ? s.perClick * 0.85 + took * 0.15 : took;
+        (s.macro.inputs[s.index-1].down?s.eta.press:s.eta.release).add(took);
         if (!prepare()) {
             if (s.probeAt == s.probes.size()) return finish(layer);
             s.phase = 7;
@@ -1359,6 +1449,8 @@ matjson::Value analysisJson() {
     root["end"] = s.end;
     if (!s.analyzed.inputs.empty() && !s.full) root["sourceRun"] = runJson(s.analyzed);
     root["l"] = s.lstar; root["k"] = s.linked;
+    root["cutRun"]=s.cutRun;
+    root["cutPercent"]=s.cutPercent;
     root["mapsOutdated"]=s.mapsOutdated;
     root["gapGeneration"]=std::to_string(s.gapGeneration);
     root["hash"] = std::to_string(s.savedHash);
@@ -1410,7 +1502,7 @@ static void finish(GJBaseGameLayer* layer) {
             if (!s.temporary) (void) utils::file::writeString(utf(saveDir() /
                 fmt::format("resultados-{}.csv", fileKey(layer->m_level))), csv);
             saveResults(layer->m_level);
-            if (s.macro.imported || s.macro.stitched) { s.last = s.macro; save(layer->m_level, s.last); }
+            if (!s.cutRun && (s.macro.imported || s.macro.stitched)) { s.last = s.macro; save(layer->m_level, s.last); }
     bool replay = s.autoReplay && !s.canRepair;
     s.autoReplay = false;
     stopBusy("Analysis finished");
@@ -1513,11 +1605,15 @@ void parseResults(matjson::Value root) {
     auto& s = state();
     s.end = static_cast<int>(root["end"].asInt().unwrapOr(0));
     s.analyzed = root["sourceRun"].isObject() ? parseRun(root["sourceRun"]) : Run{};
+    s.cutRun=root["cutRun"].asBool().unwrapOr(false);
+    s.cutPercent=root["cutPercent"].asDouble().unwrapOr(-1.);
+    if(s.cutRun && s.cutPercent>=0)
+        s.analysisNotice=fmt::format("Macro died at {:.2f}% - analyzing only to {:.2f}%",s.cutPercent,s.cutPercent);
     s.mapsOutdated=root["mapsOutdated"].asBool().unwrapOr(false);
     if(!root.contains("unfinished")) {
         auto generation=std::strtoull(root["gapGeneration"].asString().unwrapOr("0").c_str(), nullptr, 10);
         if(!s.mapsOutdated && generation && generation!=s.gapGeneration) {
-            if(auto layer=activeLayer()) projLoad(layer->m_level);
+            if(auto layer=activeLayer()) projLoad(layer->m_level,generation);
         }
         if(s.mapsOutdated || !generation || generation!=s.gapGeneration) {
             s.mapsOutdated=true;
@@ -1662,6 +1758,7 @@ std::string overlayText() {
     if (s.phase == 9) return s.optimization.attempts == 0 ? std::string("Checking original route\nF6 cancels") :
         fmt::format("Optimizing - trial {} of up to {}\n{} edits verified - F6 cancels",
             s.optimization.attempts, opt::Search::limit, s.optimization.accepted.size());
+    if(!s.quick && s.full && s.phase==5 && s.cutRun && !s.analysisNotice.empty()) return s.analysisNotice+"\nChecking playable section";
     if (!s.quick && s.phase == 6) return "Matching the macro to the level...\nF6 cancels";
     if (!s.quick && s.phase == 5) return "Preparing: one full run first\nF6 cancels";
     if (!s.quick && s.phase >= 3 && s.phase <= 4) return s.fixing ? fmt::format("Fixing the macro: {} clicks moved\nF6 cancels", s.moved.size()) : "Fixing the clicks that now die...\nF6 cancels";
@@ -1673,12 +1770,15 @@ std::string overlayText() {
             static_cast<int>(done * 100), std::ceil(spent * (1 - done) / done))
             : std::string("Measuring the changed click\nF6 cancels");
     }
-    if (s.phase == 7) return fmt::format("Mapping open paths {} of {}\nF6 cancels", s.probeAt + 1, s.probes.size());
     size_t total = s.measured.size();
     size_t at = std::lower_bound(s.measured.begin(), s.measured.end(), s.index) - s.measured.begin();
-    if (at >= total) return "Finishing analysis";
-    int left = s.perClick > 0 ? static_cast<int>(s.perClick * (total - at)) : -1;
-    return fmt::format("Analyzing click {} of {}\n{}  -  F6 cancels", at + 1, total,
+    if (at >= total && s.phase!=7) return "Finishing analysis";
+    auto presses=at<total ? s.pressPrefix.back()-s.pressPrefix[at] : 0;
+    int left=s.eta.remaining(presses,total-at-presses,s.probes.size()-s.probeAt);
+    auto notice=s.full && !s.analysisNotice.empty()?s.analysisNotice+"\n":std::string{};
+    auto stage=s.phase==7 ? fmt::format("Mapping open paths {} of {}",s.probeAt+1,s.probes.size())
+                          : fmt::format("Analyzing input {} of {}",at+1,total);
+    return notice+stage+fmt::format("\n{}  -  F6 cancels",
         left < 0 ? std::string("Estimating time") : left >= 60 ? fmt::format("About {}m {}s left", left / 60, left % 60)
                                                               : fmt::format("About {}s left", left));
 }

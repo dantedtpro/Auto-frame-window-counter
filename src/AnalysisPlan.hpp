@@ -5,6 +5,27 @@
 #include <utility>
 
 namespace afw::plan {
+// Map trials are interleaved with ordinary inputs, sometimes dozens at
+// once. Never multiply their combined cost by the remaining input count.
+struct AnalysisTime {
+    struct Rate {
+        double seconds=0;
+        std::size_t samples=0;
+        void add(double t) {if(t>=0 && std::isfinite(t)){seconds+=t;++samples;}}
+        double cost(std::size_t n) const {return n && samples ? seconds*n/samples : 0.;}
+    } press,release,map;
+    int remaining(std::size_t presses,std::size_t releases,std::size_t probes) const {
+        auto n=press.samples+release.samples;
+        auto elapsed=press.seconds+release.seconds+map.seconds;
+        if(elapsed<5. || (n<8 && presses+releases) ||
+           (probes && map.samples<4) || (presses && !press.samples) ||
+           (releases && !release.samples)) return -1;
+        double left=press.cost(presses)+release.cost(releases)+map.cost(probes);
+        if(!std::isfinite(left) || left>1.e9) return -1;
+        return static_cast<int>(std::ceil(left));
+    }
+};
+
 // A shared button has one result and up to two world positions. Separate
 // two-player controls remain distinct even on exactly simultaneous ticks.
 template<class Result,class Draw>

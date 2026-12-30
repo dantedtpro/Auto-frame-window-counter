@@ -99,6 +99,12 @@ struct State {
     double accum = 0, fullStep = 0;
     bool injecting = false, resetting = false, dead = false, completed = false;
     int deathTick = -1;
+    int finishTick=-1;
+    double deathPercent=-1, bestPercent=-1, cutPercent=-1;
+    bool cutRun=false, reportedDeath=false,previousCut=false;
+    double previousPercent=-1;
+    uint64_t previousMap=0;
+    std::string analysisNotice;
 
     std::optional<Input> nerfFocus;
     bool nerfMatched=false;
@@ -157,7 +163,9 @@ struct State {
     struct Saved { int tick; std::vector<Input> inputs; };
     std::map<CheckpointObject*, Saved> practice; // tramos grabados en practica
     double linked = 0;           // L* encadenada
-    double perClick = 0;         // segundos por click (para el tiempo restante)
+    plan::AnalysisTime eta;
+    std::vector<size_t> pressPrefix;
+    std::chrono::steady_clock::time_point mapAt;
     std::chrono::steady_clock::time_point clickAt;
     int adapt = 0;               // reintentos moviendo el siguiente press
     struct Slice { float x = 0, min = 0, lo = 0, hi = 0, max = 0, half = 15, lift = 0; };
@@ -278,7 +286,7 @@ void projClear();
 void projTick(GJBaseGameLayer* layer);
 void projEnd(bool survived);
 void projBuild(GJGameLevel* level);
-void projLoad(GJGameLevel* level);
+void projLoad(GJGameLevel* level,uint64_t generation=0);
 std::string corridorReport();
 void projFrame(GJBaseGameLayer* layer);
 void projRemove(GJBaseGameLayer* layer);

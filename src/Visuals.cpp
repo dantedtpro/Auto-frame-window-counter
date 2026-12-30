@@ -441,6 +441,8 @@ void refreshVisuals(GJBaseGameLayer* layer) {
         analyzing ? CCPoint{0.5f, 0.5f} : CCPoint{1.f, 0.f}, {255, 248, 232}, 0.55f);
     info->setScale(analyzing ? 0.36f : scale * 0.55f);
     if(analyzing && s.phase==routePhase) info->limitLabelWidth(246.f,.34f,.16f);
+    else if(analyzing && s.full && !s.analysisNotice.empty())
+        info->limitLabelWidth(246.f,.29f,.14f);
     info->setOpacity(255);
     info->setAlignment(kCCTextAlignmentCenter);
 }
@@ -469,7 +471,7 @@ void showProjectionCard(GJBaseGameLayer* layer) {
         line("The path actually played", .21f, .68f, {40,174,255});
     }
     parent->addChild(card, 2000);
-    if (state().mode == Mode::Play) stopSong();
+    if (state().mode == Mode::Play) playSong();
     state().introLeft = static_cast<float>(std::max(3.0, setting<double>("intro-seconds")));
 }
 

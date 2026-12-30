@@ -92,7 +92,9 @@ private:
         step = 1; good = 0; bisect = false; misses = 0;
         testedEdge=0;
         int edge = std::clamp(dir * seed[side], lo, hi);
-        if (mode != Precision::Fast && edge * dir > 1) {
+        // A speculative distant seed can add work beyond the stopping
+        // point of a sequential scan. Only Deep must visit it anyway.
+        if (mode == Precision::Deep && edge * dir > 1) {
             seeding = true;
             offset = edge;
         } else probe(dir);

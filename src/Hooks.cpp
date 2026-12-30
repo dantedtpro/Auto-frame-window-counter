@@ -27,7 +27,7 @@ class $modify(GJBaseGameLayer) {
         auto& intro = afw::state().introLeft;
         if (intro > 0 && afw::activeLayer() == this) {
             intro -= afw::recording() ? 1.f / afw::videoFps() : dt; // en video cuenta por cuadro grabado
-            if (intro <= 0 && afw::state().mode == afw::Mode::Play) afw::playSong();
+            if (intro <= 0 && afw::state().mode == afw::Mode::Play && !afw::state().framegaps) afw::playSong();
         } else if (!afw::busy() || afw::activeLayer() != this) {
             GJBaseGameLayer::update(dt);
         } else {
@@ -180,6 +180,8 @@ class $modify(PlayLayer) {
             if (!s.dead) {
                 if(s.mode==afw::Mode::Analyze && s.phase==afw::routePhase)
                     afw::routeCollision(player && player==m_player2,object?object->m_objectID:0);
+                if(s.mode==afw::Mode::Analyze && s.full && (s.phase==4 || s.phase==5 || s.phase==6))
+                    s.deathPercent=getCurrentPercent();
                 s.dead = true; s.deathTick = s.tick;
             }
             return; // sin animacion ni stats
@@ -199,6 +201,7 @@ class $modify(PlayLayer) {
     void playEndAnimationToPos(CCPoint position) {
         auto& s=afw::state();
         if (afw::busy() && !s.resetting) {
+            if(!s.completed) s.finishTick=s.tick;
             s.completed=true;
             return;
         }
@@ -208,7 +211,7 @@ class $modify(PlayLayer) {
     void levelComplete() {
         if (afw::busy()) {
             auto& s=afw::state();
-            if(!s.resetting && s.introLeft<=0) s.completed=true;
+            if(!s.resetting && s.introLeft<=0 && !s.completed) { s.finishTick=s.tick;s.completed=true; }
             return;
         }
         afw::deathReport(false); // solo suma a las estadisticas
@@ -276,7 +279,7 @@ class $modify(PlayLayer) {
 
     void updateProgressbar() {
         auto& s=afw::state();
-        if (s.mode != afw::Mode::Analyze || s.phase==afw::routePhase) PlayLayer::updateProgressbar();
+        if (s.mode != afw::Mode::Analyze || s.phase==afw::routePhase || (s.full && (s.phase==5 || s.phase==6 || s.phase==4))) PlayLayer::updateProgressbar();
     }
 
     void startMusic() {

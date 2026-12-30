@@ -44,6 +44,12 @@ struct Anchor {
     std::array<route::Flight,2> flight;
     std::array<int,2> ground{};
     bool dual=false;
+    bool onApproach(Events const& e) const {
+        if(prefix.size()>e.size() || (prefix.size()<e.size() && e[prefix.size()]<=tick)) return false;
+        for(std::size_t i=0;i<prefix.size();++i)
+            if(prefix[i]!=2*e[i]) return false;
+        return true;
+    }
     bool matches(std::vector<Input> const& queue) const {
         if(prefix.size()>queue.size() || (prefix.size()<queue.size() && queue[prefix.size()].time<=tick)) return false;
         for(std::size_t i=0;i<prefix.size();++i)
@@ -61,6 +67,18 @@ struct Job {
     int segmentDeath=0,segmentThrough=0,segmentTransition=-1;
     bool segmentAir=false;
     int lastCollision=0, repetitions=0;
+    int pairTick=0;
+    std::array<Events,2> pairBest;
+    // A collision names the affected player, which may not be the
+    // controller that caused it. Keep both timelines of the best approach.
+    void rememberPair(int at) {
+        if(at<=pairTick) return;
+        pairTick=at;
+        pairBest[second]=planner.current;
+        pairBest[!second]=partner.current;
+        for(auto& lane:pairBest)
+            lane.erase(std::lower_bound(lane.begin(),lane.end(),at),lane.end());
+    }
     // Independent controls are recorded as the actual handleButton channels.
     // Try the other channel on a plateau without swapping the exported events.
     bool channel(bool lost,int at) {
@@ -78,6 +96,7 @@ struct Job {
         std::swap(planner,partner);
         seeds.swap(otherSeeds);
         second=p2;
+        planner.otherTrack(partner.current);
     }
     route::Tolerance tolerance;
     route::TimingCache timings;
@@ -85,8 +104,8 @@ struct Job {
     bool timingProof(bool save) {
         auto const& a=second?partner.current:planner.current;
         auto const& b=second?planner.current:partner.current;
-        // Include the rest of the four-tick update at the boundary.
-        int through=tolerance.until()+3;
+        // Never claim survival through the unused tail of an update.
+        int through=tolerance.until();
         if(save) {timings.remember(a,b,through);return true;}
         return timings.known(a,b,through);
     }
@@ -127,7 +146,7 @@ struct Job {
     }
     int verify=0, finishTick=0, anchorTick=0, maxTick=0;
     bool flat=false, checkpoints=false, fromStart=false;
-    float best=0;
+    float best=0,lastGainFraction=0;
 } job;
 
 Events seed(Run const& run,bool center,bool second=false) {
@@ -148,8 +167,6 @@ Events seed(Run const& run,bool center,bool second=false) {
             }
         }
         int at=std::max(1,int(std::lround(t)));
-        if(!out.empty()) at=std::max(at,out.back()+route::minEdge);
-        if(input.down && out.size()>=2) at=std::max(at,out[out.size()-2]+route::minPress);
         out.push_back(at);
     }
     return out;
@@ -258,7 +275,12 @@ void routeFailed(char const* status) {
 void nextRoute(PlayLayer* pl,bool other=false) {
     auto& p=job.planner;
     if(p.probe()) return launchRoute(pl);
+    int remainingSeeds=8;
     while(!job.seeds.empty()) {
+        if(!remainingSeeds--) {
+            job.pending=other?Job::Pending::Other:Job::Pending::Search;
+            return;
+        }
         auto e=std::move(job.seeds.back());
         job.seeds.pop_back();
         p.edit=-1;
@@ -329,7 +351,7 @@ void checkTiming(PlayLayer* pl,bool rejected=false) {
                     job.seeds.push_back(std::move(e));
             }
         }
-        for(int distance:{-1,1,-6,6,-3,3}) {
+        for(int distance:{-6,6,-3,3,-2,-1,2,1}) {
             int delta=direction*distance;
             auto e=p.current;
             e[t.index]+=delta;
@@ -406,12 +428,18 @@ void startRouteSearch(PlayLayer* pl) {
     auto const& source=s.analyzed.inputs.empty()?s.last:s.analyzed;
     if(!source.inputs.empty() && source.inputs.size()<=20000) {
         if(job.independent) {
-            auto two=seed(source,false,true);
-            if(route::human(two)) job.partner.current=job.partner.guide=two;
+            auto two=route::balancedGuide(seed(source,false,true));
+            job.partner.current=job.partner.guide=two;
+            job.planner.otherTrack(two);
         }
-        job.seeds.push_back(seed(source,false));
+        auto raw=seed(source,false);
+        auto add=[&](Events e) {
+            if(!e.empty() && e!=job.seeds.back()) job.seeds.push_back(std::move(e));
+        };
+        add(route::fitGuide(raw));
+        add(route::balancedGuide(raw));
         job.planner.guide=job.seeds.back();
-        if(!s.analyzed.inputs.empty()) job.seeds.push_back(seed(source,true));
+        if(!s.analyzed.inputs.empty()) add(route::balancedGuide(seed(source,true)));
     }
     nextRoute(pl);
 }
@@ -541,11 +569,16 @@ void stepRoute() {
     if(!job.tolerance.active() && !job.verify && (s.tick>=job.maxTick || s.tick%24==0 || s.completed || s.dead)) {
         float fraction=std::clamp(pl->getCurrentPercent()/100.f,0.f,.99f);
         if(fraction>job.best) {
-            if(!job.trend.started || fraction>=job.trend.best+.0001) job.gained();
+            if(fraction>=job.lastGainFraction+.0001f) {
+                job.lastGainFraction=fraction;
+                job.gained();
+            }
             job.best=fraction;
-            job.trend.observe(std::chrono::duration<double>(Clock::now()-job.start).count(),job.best);
         }
     }
+    // Count new records from separate attempts, not successive ticks of one run.
+    if(!job.tolerance.active() && !job.verify && !p.check && (s.dead || job.flat))
+        job.trend.observe(job.elapsed(),job.best);
     if(!job.tolerance.active() && !job.verify && !p.check && s.tick>job.frontier+8) {
         job.frontier=s.tick;job.failures=0;
     }
@@ -566,11 +599,18 @@ void stepRoute() {
             return launchRoute(pl);
         }
         // Completion may happen before the shifted edge in the same update.
-        bool missed=s.completed && std::none_of(s.queue.begin(),s.queue.begin()+s.next,
-            [&](auto const& e){return e.p1!=job.second && e.time==p.current[t.index] && e.down==(t.index%2==0);});
+        bool missed=false;
+        if(s.completed || s.tick>=t.until()) {
+            int when=p.current[t.index];
+            auto end=s.queue.begin()+std::min(s.next,s.queue.size());
+            auto it=std::lower_bound(s.queue.begin(),end,when,
+                [](Input const& e,int tick){return e.time<tick;});
+            while(it!=end && it->time==when && it->p1==job.second) ++it;
+            missed=it==end || it->time!=when || it->down!=(t.index%2==0);
+        }
         if(missed && !failed) {
             job.lostSecond=job.second;
-            job.problem("Level ended before the shifted input",p.current[t.index]);
+            job.problem("Shifted input was not delivered before the test ended",p.current[t.index]);
         }
         if(failed || missed) {
             if(failed && !job.independent && !job.anchorTick)
@@ -635,7 +675,24 @@ void stepRoute() {
                 if(anchors.size()>48) {
                     // Keep the shared approach during local exploration.
                     // Do not evict a useful older prefix for every failed tail.
-                    auto drop=std::find_if(anchors.begin(),anchors.end(),[&](auto const& x){
+                    // Earlier attempts evicted the common entrance when
+                    // a later checkpoint from another branch was present.
+                    // Reserve a sparse set of exact return points behind the
+                    // furthest collision. Prefer evicting speculative tails.
+                    auto drop=anchors.end();
+                    if(!job.independent && p.jointAt && !t.active()) {
+                        int last=-100000;
+                        for(auto i=anchors.begin();i!=anchors.end();++i) {
+                            bool recent=i->tick>=p.jointAt-960 && i->tick<p.jointAt;
+                            if(recent && i->tick>=last+36 && i->onApproach(p.entrance)) {
+                                last=i->tick;
+                                continue;
+                            }
+                            if(i->tick==job.lastAnchor) continue;
+                            if(drop==anchors.end()) drop=i;
+                            if(!i->matches(s.queue)) {drop=i;break;}
+                        }
+                    } else drop=std::find_if(anchors.begin(),anchors.end(),[&](auto const& x){
                         return x.tick<=s.tick && !x.matches(s.queue);
                     });
                     if(drop==anchors.end()) {
@@ -706,10 +763,29 @@ void stepRoute() {
     job.obstacle=std::max(at,job.obstacle);
     if(!job.independent && !job.anchorTick && s.dead && !p.check && !t.active() && at>0)
         p.rejectPrefix(p.current,at);
-    bool channel=job.independent && !p.check && job.channel(job.lostSecond,at);
-    if(job.independent && !p.check && job.second!=channel) {
-        job.select(channel);
-        p.edit=-1;
+    if(job.independent && !p.check) {
+        job.rememberPair(at);
+        bool channel=job.channel(job.lostSecond,at);
+        if(job.second!=channel) {
+            job.select(channel);
+            p.edit=-1;
+            // Never strand the next search with a partner known to die
+            // before this obstacle. The restored pair is a seed, not proof.
+            if(at<job.pairTick || job.repetitions>=8) {
+                job.partner.current=job.pairBest[!channel];
+                p.current=job.pairBest[channel];
+                p.otherTrack(job.partner.current);
+                at=job.pairTick;
+            }
+            if(at>32 && job.seeds.size()<48) {
+                auto until=std::upper_bound(p.current.begin(),p.current.end(),at-30-route::minEdge);
+                Events e(p.current.begin(),until);
+                if(e.size()%2) e.pop_back();
+                e.push_back(at-30);
+                e.push_back(at-12);
+                job.seeds.push_back(std::move(e));
+            }
+        }
     }
     auto flight=[](auto player){return player->m_isShip || player->m_isDart || player->m_isSwing;};
     bool air=flight(a) || (dual && flight(pl->m_player2));
@@ -799,9 +875,10 @@ std::string routeStatus() {
             done>0 && seconds>=.5?eta(seconds*(2.-done)/done):"Calculating");
     }
     double remaining=job.trend.estimate(elapsed);
-    auto label=job.recovering ? std::string("No progress - retrying from start") : job.trend.stalled(elapsed) ?
+    if(job.best>job.trend.best+.0001 || job.best>=.99f) remaining=0.;
+    auto label=job.recovering ? std::string("No progress - retrying from start") : job.stagnant()>=12. ?
         fmt::format("No progress - tick {} ({})",job.lastProblem?job.lastProblem:job.maxTick,
-            job.problemP2?"P2":"P1") : remaining>=5. ? "Search "+eta(remaining) : std::string("Calculating");
+            job.problemP2?"P2":"P1") : remaining>=5. && elapsed-job.trend.last<4. && job.trials>=3 ? "Search "+eta(remaining) : std::string("Calculating");
     return fmt::format("Best {:.2f}%   Try {}   {}\n{}   -   F6 cancels",
         job.best*100.,job.trials,clock,label);
 }

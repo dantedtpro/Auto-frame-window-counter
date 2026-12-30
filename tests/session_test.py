@@ -47,6 +47,7 @@ namespace tc {struct PlayerState{
     void applyTo(PlayerObject*){}
 };}
 struct PlayLayer {
+    float getCurrentPercent(){return 80.f;}
     struct Objects {void addObject(CheckpointObject*){} void removeObject(CheckpointObject*){} int count(){return 0;}} objs,*m_checkpointArray=&objs;
     struct Game {bool m_isDualMode=false;} m_gameState;
     PlayerObject p1,p2,*m_player1=&p1,*m_player2=&p2;
@@ -64,9 +65,10 @@ void projEnd(bool){}
 void checkStep(bool){}
 void repairStep(bool){}
 void stopBusy(const char*){abort();}
-bool truncateAt(int){abort();}
+void notify(std::string const&){}
+namespace fmt {template<class... T> std::string format(std::string msg,T...){return msg;}}
 void finish(GJBaseGameLayer*){st.mode=Mode::Record;}
-'''+cut(s,'static void makeSearch(size_t index);','// arranca la busqueda')+cut(s,'static bool startRoute()', 'static Run const& bestRun')+'''
+'''+cut(s,'static void makeSearch(size_t index);','// arranca la busqueda')+cut(s,"static bool truncateAt(int tick)", "static void startRepair()")+cut(s,"static void observeReference(bool died)", "// Despues de cada update")+cut(s,'static bool startRoute()', 'static Run const& bestRun')+'''
 void stepBusy(GJBaseGameLayer* layer) {
  auto& s=state();
 '''+cut(s,'    if (s.mode != Mode::Analyze || !s.search) return;', 'static std::string fileKey(')+'''
@@ -74,9 +76,19 @@ void stepBusy(GJBaseGameLayer* layer) {
 int main(int argc,char**){
  using namespace afw;
  auto& s=state();
- s.mode=Mode::Analyze;
+ s.mode=Mode::Analyze;s.full=true;s.phase=5;
+ s.macro.inputs={{100.,1,true,true},{110.,1,true,false},{600.,1,true,true}};
+ s.macro.completed=true;s.macro.end=s.end=1000;
+ s.tick=s.deathTick=400;s.dead=true;s.deathPercent=80;
+ observeReference(true);
+ assert(truncateAt(400)&&s.macro.inputs.size()==2 && s.cutPercent==80 && s.reportedDeath && s.cutRun && !s.macro.completed);
+ assert(s.analysisNotice.find("analyzing only to")!=std::string::npos);
+ s=State{};s.phase=5;s.full=true;s.trialEnd=900;
+ observeReference(false);assert(!s.macro.completed && s.macro.end==900);
+ s.completed=true;s.finishTick=870;
+ observeReference(false);assert(s.macro.completed && s.macro.end==870);
+ s=State{};s.mode=Mode::Analyze;
  fastClear();
- f.checkpoints=true;
  long long ticks=0;
  int local=0;
  bool optimize=argc!=2;
@@ -90,6 +102,7 @@ int main(int argc,char**){
   s.macro.inputs.push_back({108.+80*i,1,true,false});
  }
  s.macro.end=36300;
+ fastClear(); assert(f.jumpOnly); f.checkpoints=true;
  assert(prepare());
  assert(s.search->mode==Precision::Max);
  s.phase=s.libraryRun?6:5;
@@ -163,6 +176,7 @@ int main(int argc,char**){
  }
  assert(retried==optimize);
  assert(s.results.size()==450 && notes==449*7 && paths>0);
+ assert(s.eta.map.samples==size_t(paths) && s.eta.press.samples==450 && !s.eta.release.samples);
  assert(s.macro.inputs.size()==900);
  assert(skips==450 && holds>450);
  for(size_t i=0;i<450;i++){
@@ -295,6 +309,27 @@ int main(int argc,char**){
         s.index=2;makeSearch(2);assert(s.search->lo==-8 && s.search->hi==12);
         s.untilNext=false;s.surviveFrames=1;s.search->offset=10;assert(deadline()==120);
     }
+ }
+ // Only prune genuine deaths before every legal follow-up.
+ for(int death:{180,207,208,209}) {
+    s=State{};s.mode=Mode::Analyze;s.profile="Deep";s.phase=2;
+    s.macro.end=500;
+    s.macro.inputs={{100.,1,true,true},{120.,1,true,false},{220.,1,true,true},{250.,1,true,false}};
+    s.follow=2;s.cands={-3,0};s.sampled=true;
+    fastClear();makeSearch(2);launch();
+    assert(s.search->lo==-12 && s.search->allowOffCenter);
+    s.tick=s.deathTick=death;s.dead=true;
+    stepBusy(nullptr);
+    assert((!s.counts.empty())==(death==180));
+ }
+ // A dense centre with a full reference and no possible new anchor
+ // should not reset the level. Unconfirmed references must still run.
+ for(int through:{-1,500}) {
+    s=State{};s.mode=Mode::Analyze;s.profile="Max";
+    s.macro.end=500;s.macro.inputs={{33.,1,true,true},{50.,1,true,false}};
+    s.referenceThrough=through;
+    fastClear();f.checkpoints=true;assert(prepare());launch();
+    assert(s.cache.hit==(through==500));
  }
  // End-to-end Deep pass. A distant island must survive both coarse
  // and fractional searches despite four consecutive failures.

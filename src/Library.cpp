@@ -1,4 +1,5 @@
 #include "Session.hpp"
+#include "History.hpp"
 #include <cstring>
 #include <algorithm>
 #include <ctime>
@@ -23,7 +24,7 @@ static uint64_t runId(Run const& run) {
         h=(h^layer->m_level->m_twoPlayerMode)*1099511628211ull;
     }
     auto mod = Mod::get();
-    auto text = fmt::format("v1380|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", measureLimit(), state().profile.empty()?mod->getSettingValue<std::string>("precision"):state().profile,
+    auto text = fmt::format("v1390|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", measureLimit(), state().profile.empty()?mod->getSettingValue<std::string>("precision"):state().profile,
         mod->getSettingValue<std::string>("subframe"), mod->getSettingValue<double>("cbf-up-to"),
         mod->getSettingValue<int64_t>("survive-frames"), mod->getSettingValue<int64_t>("margin-frames"),
         mod->getSettingValue<std::string>("release-mode"), mod->getSettingValue<bool>("until-next"),
@@ -48,6 +49,7 @@ void saveResume(GJGameLevel* level) {
     if (s.temporary || s.results.empty() || s.index >= s.macro.inputs.size()) return;
     auto root = analysisJson();
     root["id"] = std::to_string(s.runId);
+    root["measuredId"]=std::to_string(runId(s.macro));
     root["next"] = s.macro.inputs[s.index].time;
     root["macro"] = runJson(s.macro);
     // The current press is appended before the omission, buffer and hold
@@ -117,7 +119,11 @@ bool resumeAnalysis(GJGameLevel* level) {
         if(!gaps::validSample(r)) return false;
     }
     auto macro=parseRun(root["macro"]);
-    if(gaps::identity(macro)!=gaps::identity(s.macro) || macro.completed!=s.macro.completed || header[1]>=macro.inputs.size()) return false;
+    // The source ID above binds the original level, inputs and profile.
+    // Alignment, a native finish or death may have changed the measured run.
+    if(header[1]>=macro.inputs.size() || macro.end<=0 ||
+       root["measuredId"].asString().unwrapOr("")!=std::to_string(runId(macro)) ||
+       root["next"].asDouble().unwrapOr(-1.)!=macro.inputs[header[1]].time) return false;
     s.macro=std::move(macro);
     s.index=header[1];
     parseResults(root);
@@ -136,31 +142,98 @@ void storeAnalysis(GJGameLevel* level) {
     auto& s = state();
     if (s.temporary || s.results.empty()) return;
     auto dir = saveDir() / "analyses";
+    auto backup=configDir()/"analysis-backups";
     (void) utils::file::createDirectoryAll(utf(dir));
     std::string name;
     for (char c : std::string(level->m_levelName)) name += std::isalnum(static_cast<unsigned char>(c)) || c == ' ' ? c : '_';
+    if(name.empty()) name="Level";
+    name.resize(std::min<size_t>(name.size(),64));
     auto root = analysisJson();
     root["macro"] = runJson(s.macro);
     auto mode=s.profile.empty()?Mod::get()->getSettingValue<std::string>("precision"):s.profile;
     root["profile"]=mode;
-    root["modelVersion"]=1380;
+    root["modelVersion"]=1390;
     auto now=std::time(nullptr);
     char stamp[32]{};
     if(auto t=std::localtime(&now)) std::strftime(stamp,sizeof(stamp),"%Y-%m-%d %H-%M-%S",t);
     auto base=fmt::format("{} - {} - {}",name,mode,stamp);
     auto path=dir/(base+".json");
     std::error_code ec;
-    for(int i=2;fs::exists(path,ec);++i) path=dir/fmt::format("{} ({}).json",base,i);
-    if(ec || !write(path,root)) Notification::create("Analysis file could not be saved",NotificationIcon::Error)->show();
+    for(int i=2;i<10000;++i) {
+        if(!fs::exists(path,ec) && (ec || !fs::exists(backup/path.filename(),ec))) break;
+        path=dir/fmt::format("{} ({}).json",base,i);
+    }
+    auto data=root.dump(matjson::NO_INDENTATION);
+    bool primary=history::publish(path,data);
+    bool second=history::publish(backup/path.filename(),data);
+    if(!primary || !second)
+        Notification::create(!primary && !second?"Analysis archive failed. Check folder access and free space.":
+            "Analysis saved in one folder only. Check backup access.",NotificationIcon::Error)->show();
 }
 
 std::vector<fs::path> listAnalyses() {
-    std::vector<std::pair<fs::file_time_type, fs::path>> found;
-    std::error_code ec;
-    for (auto const& e : fs::directory_iterator(saveDir() / "analyses", ec)) if(e.path().extension()==".json" && e.is_regular_file(ec)) found.push_back({e.last_write_time(ec), e.path()});
-    std::sort(found.rbegin(), found.rend());
+    auto dir=saveDir()/"analyses",backup=configDir()/"analysis-backups";
+    bool error=false;
+    std::map<fs::path,fs::path> reports;
+    std::set<std::string> known;
+    // Validate once per file revision, including legacy archives without a model ID.
+    struct Info {fs::file_time_type time;std::uintmax_t size;std::string key;bool ok;};
+    static std::map<fs::path,Info> cache;
+    auto inspect=[&](fs::path const& file)->Info {
+        std::error_code ec;
+        auto time=fs::last_write_time(file,ec);
+        if(ec) {error=true;return {};}
+        auto size=fs::file_size(file,ec);
+        if(ec) {error=true;return {};}
+        auto it=cache.find(file);
+        if(it!=cache.end() && it->second.time==time && it->second.size==size) return it->second;
+        auto json=utils::file::readJson(utf(file));
+        if(!json) {error=true;return {};}
+        auto root=json.unwrap();
+        auto gen=root["gapGeneration"].asString().unwrapOr("");
+        if(gen.size()>20 || gen.find_first_not_of("0123456789")!=std::string::npos) gen.clear();
+        bool valid=root["results"].isArray() && root["results"].size() &&
+            ((root["macro"].isObject() && root["macro"]["inputs"].isArray()) || (root["sourceRun"].isObject() && root["sourceRun"]["inputs"].isArray()));
+        return cache[file]={time,size,gen,valid};
+    };
+    for(auto const& folder:{dir,backup,configDir()/"analyses"}) {
+        for(auto const& file:history::files(folder,error)) {
+            auto name=file.filename();
+            if(reports.contains(name)) continue;
+            auto info=inspect(file);
+            if(!info.ok) {error=true;continue;}
+            if(!info.key.empty() && info.key!="0") known.insert(info.key);
+            reports[name]=file;
+            auto other=(folder==dir?backup:dir)/name;
+            std::error_code ec;
+            if(!fs::exists(other,ec)) {
+                auto data=history::read(file);
+                if(data.empty() || !history::publish(other,data)) error=true;
+                else fs::last_write_time(other,info.time,ec);
+            }
+        }
+    }
+    // A level summary is recoverable only if it contains its original input stream.
+    for(auto const& file:history::files(saveDir(),error)) {
+        if(!utf(file.filename()).starts_with("analisis-")) continue;
+        auto info=inspect(file);
+        if(!info.ok || known.contains(info.key)) continue;
+        auto id=(info.key.empty() || info.key=="0")?std::to_string(info.time.time_since_epoch().count()):info.key;
+        auto name=fmt::format("Recovered {} - {}.json",utf(file.stem()).substr(9,50),id);
+        if(reports.contains(name)) continue;
+        auto data=history::read(file);
+        if(data.empty()) {error=true;continue;}
+        bool a=history::publish(dir/name,data),b=history::publish(backup/name,data);
+        if(!a || !b) error=true;
+        reports[name]=a?dir/name:b?backup/name:file;
+        cache[reports[name]]=info;
+    }
+    std::vector<std::pair<fs::file_time_type,fs::path>> found;
+    for(auto const& [name,file]:reports) found.emplace_back(cache.at(file).time,file);
+    std::sort(found.rbegin(),found.rend());
     std::vector<fs::path> out;
-    for (auto& f : found) out.push_back(std::move(f.second));
+    for(auto const& item:found) out.push_back(item.second);
+    if(error) Notification::create("Some analysis files could not be read or backed up",NotificationIcon::Error)->show();
     return out;
 }
 

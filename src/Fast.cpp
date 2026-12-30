@@ -31,6 +31,8 @@ struct Fast {
         int tick = 0, boundary = 0;
         std::vector<Snap> prefix;
         bool replay = false;
+        size_t input=SIZE_MAX,follow=SIZE_MAX,variant=SIZE_MAX;
+        int div=0;
     } branch, probe;
     // Bounded look-ahead of snapshots for a loaded analysis. They are
     // captured anew, never loaded from disk, and require a full check.
@@ -47,7 +49,7 @@ struct Fast {
     Ref<CheckpointObject> cp, pending;
     int cpTick = 0, pendingTick = 0;
     bool checking = false, bad = false, compared = false;
-    bool checkpoints = false, rejoin = false;
+    bool checkpoints = false, rejoin = false, jumpOnly=false;
     int target = 0;
 } f;
 
@@ -65,6 +67,7 @@ int wanted() {
         if(q.time>t || q.button<1 || q.button>3) continue;
         auto& found=seen[q.p1?0:1][q.button];
         if(found) continue;
+        if(f.jumpOnly && !q.down) break;
         found=true;
         if(q.down) {
             t=int(q.time)-5;
@@ -79,6 +82,10 @@ void fastClear() {
     f = {};
     state().retryRoute=false;
     f.cap=measureLimit();
+    auto const& run=state().macro.inputs;
+    // Map probes may add P2 even when the source recording never does.
+    f.jumpOnly=!state().probeBoth && !run.empty() &&
+        std::all_of(run.begin(),run.end(),[](auto const& e){return e.p1 && e.button==1;});
     f.checkpoints = PlayLayer::get() && Mod::get()->getSettingValue<bool>("checkpoints");
     f.rejoin = Mod::get()->getSettingValue<bool>("rejoin");
 }
@@ -165,6 +172,10 @@ void fastStep() {
     if (!f.checkpoints || !pl || !pl->m_player1 || !pl->m_player2 || s.dead || f.ref.empty() || s.retryRoute) return;
     auto released=[&] {
         if(!s.pending[0].empty() || !s.pending[1].empty()) return false;
+        if(f.jumpOnly) {
+            auto count=std::min(s.next,s.queue.size());
+            return !count || !s.queue[count-1].down;
+        }
         bool down[2][4]{};
         for(size_t i=0;i<s.next && i<s.queue.size();++i) {
             auto const& q=s.queue[i];
@@ -211,7 +222,7 @@ void fastStep() {
         return;
     }
     auto& branch = f.branch;
-    if (s.phase == 2 && !s.centeredRoute && s.search && !s.search->offset && !branch.cp &&
+    if (s.phase == 2 && s.search && !branch.cp && !s.repeatStart &&
         s.tick >= branch.boundary-11 && s.tick <= branch.boundary-8 && s.tick > f.cpTick+24) {
         // Snapshot only with all buttons released. The trace to the first
         // possible changed input must be reproduced on every subsequent run.
@@ -270,7 +281,13 @@ void fastRestart() {
     f.pending = nullptr;
     f.same = 0;
     auto& branch = f.branch;
-    if (s.phase != 2 || s.centeredRoute || s.search->offset == 0 || s.retryRoute) {
+    // The centred offset may come from the reference cache. Capture the
+    // unchanged approach on the first physical trial, even in that case.
+    if (s.phase!=2 || s.retryRoute || s.repeatStart || !s.search->offset ||
+        branch.input!=s.index || branch.follow!=s.follow ||
+        branch.variant!=s.counts.size() || branch.div!=s.div) {
+        branch.input=s.phase==2?s.index:SIZE_MAX;
+        branch.follow=s.follow; branch.variant=s.counts.size(); branch.div=s.div;
         branch.cp = nullptr;
         branch.prefix.clear();
         branch.replay = false;
@@ -283,6 +300,18 @@ void fastRestart() {
     s.retryRoute = false;
     if (s.phase == 0 && f.checkpoints && !f.checking && s.search && s.search->offset == 0)
         f.target = wanted();
+    // A verified reference already covered this unmodified centre. If
+    // the target is too close to capture a new checkpoint, a reset can
+    // only reproduce the reference. Leave new and pending anchors alone.
+    if(s.phase==0 && !f.checking && f.checkpoints && !f.pending && s.search &&
+       !s.search->offset && s.referenceThrough>=s.trialEnd && f.target<=f.cpTick+24 &&
+       s.cache.key.edits[0].first==0) {
+        s.tick=s.trialEnd;
+        s.dead=s.completed=s.converged=false;
+        s.deathTick=-1;
+        s.cache.hit=true;
+        return;
+    }
     if(s.libraryRun && s.phase==0 && !f.checking && f.checkpoints && s.search &&
        !s.search->offset && s.referenceThrough>=s.trialEnd && !f.planned.empty()) {
         std::erase_if(f.planned,[](auto const& snap){return snap.tick<f.target;});
@@ -311,7 +340,7 @@ void fastRestart() {
         (s.phase == 7 && tick < s.probes[s.probeAt].press));
     CheckpointObject* chosen = previous ? f.prev : f.cp;
     if (s.phase == 2 && s.search->offset && branch.cp && int(branch.prefix.size()) != branch.boundary-branch.tick) branch.cp=nullptr;
-    if (s.phase == 2 && !s.centeredRoute && branch.cp && s.search->offset &&
+    if (s.phase == 2 && !s.repeatStart && branch.cp && s.search->offset &&
         int(branch.prefix.size()) == branch.boundary - branch.tick && branch.prefix.size() >= 8) {
         chosen = branch.cp;
         branch.replay = true;

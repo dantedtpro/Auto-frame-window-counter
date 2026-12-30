@@ -126,6 +126,11 @@ int main(){
  job.pending=Job::Pending::Search;
  assert(continueRouteSearch() && !continueRouteSearch() && job.trials==2);
  result.clear();startRouteSearch(pl);
+ for(int tick=4;tick<160;tick+=4){s.tick=tick;stepRoute();}
+ assert(!job.trend.started && job.trend.estimate(20.)==0.);
+ s.dead=true;s.deathTick=160;s.tick=160;stepRoute();
+ assert(job.trend.started && !job.trend.advances);
+ result.clear();startRouteSearch(pl);
  int full=0;
  for(int i=0;result.empty() && i<5000;++i){
     if(continueRouteSearch())continue;
@@ -385,6 +390,54 @@ int main(){
  job.verify=2;job.compared=0;job.diverged=false;
  pl->a.m_isOnGround=true;pl->a.m_yVelocity=1;
  sampleFlight(pl,0);assert(job.diverged);
+ pl->a.m_isOnGround=false;pl->a.m_yVelocity=0;
+ s.last={};s.analyzed={};
+ for(int i=0;i<6;++i){
+    result.clear();
+    int goal=166+11*i,up=231+9*i,prior=written;
+    startRouteSearch(pl);
+    int count=0;
+    while(result.empty() && ++count<350000){
+        if(continueRouteSearch())continue;
+        s.tick+=4;
+        while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick)++s.next;
+        if(s.tick==300 && (s.next<2 || std::abs(s.queue[0].time-goal)>2 ||
+              std::abs(s.queue[1].time-up)>2)){
+            s.dead=true;s.deathTick=s.tick;
+        }
+        if(s.tick>=412)s.completed=true;
+        stepRoute();
+    }
+    std::cout<<"Paired gate "<<i<<" "<<result<<" trials "<<job.trials<<std::endl;
+    assert(written==prior+1 && job.verify==2);
+    assert(s.queue[0].time==goal && s.queue[1].time==up);
+ }
+ // Continuous paired windows. The test counts a gate only when the
+ // same hold hits both sides. It never supplies the search a macro.
+ result.clear();s.last={};s.analyzed={};
+ int gateWrites=written;
+ int targets[][2]={{131,71},{84,43},{128,68},{93,36},{129,73},{85,40},{135,72},{89,38}};
+ startRouteSearch(pl);
+ int multi=0;
+ while(result.empty() && ++multi<2500000) {
+    if(continueRouteSearch()) continue;
+    s.tick+=4;
+    while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick) ++s.next;
+    if(s.tick%240==0 && s.tick<=1920){
+        auto const& offset=targets[s.tick/240-1];
+        bool valid=false;
+        for(size_t k=0;k+1<s.next;k+=2) {
+            if(std::abs(s.tick-s.queue[k].time-offset[0])<=3 &&
+               std::abs(s.tick-s.queue[k+1].time-offset[1])<=3)valid=true;
+        }
+        if(!valid){s.dead=true;s.deathTick=s.tick;}
+    }
+    if(s.tick>=2120)s.completed=true;
+    stepRoute();
+ }
+ std::cout<<"Eight paired gates "<<result<<" trials "<<job.trials<<" progress "<<job.frontier<<" updates "<<multi<<std::endl;
+ assert(written==gateWrites+1 && job.verify==2);
+
 }
 '''
 with tempfile.TemporaryDirectory() as d:
