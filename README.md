@@ -1,4 +1,4 @@
-# Auto Frame Window Counter v1.45.1
+# Auto Frame Window Counter v1.46.0
 
 Practice and analysis only. Do not use it for records.
 
@@ -8,7 +8,7 @@ Practice and analysis only. Do not use it for records.
 
 Editor: analyze the level in play mode, open it in the editor, pause and tap "Windows: On". After an edit settles, the analyzer picks inputs near the old and new object positions. It uses recorded height and time when available. Automatic checks leave the macro unchanged. Manual Update windows can repair a failed input if Repair is selected.
 
-**Home > Gaps only** checks the selected macro and maps sampled paths without measuring frame windows. Open **Frame Gaps** to replay the map. Standalone maps are stored in analysis-maps separately from window reports. Select the same source macro and level revision to reopen a map. Gaps represent sampled paths, and alternate routes can remain undiscovered.
+**Home > Analyze gaps only** checks the selected macro and maps sampled paths without measuring frame windows. Window bands and window sounds stay off during this replay. Open **Play Frame Gaps** to replay the map. Standalone maps are stored in analysis-maps separately from window reports. Select the same source macro and level revision to reopen a map. Gaps represent sampled paths, and alternate routes can remain undiscovered.
 
 When a hold crosses a checkpoint, the analyzer can rewind to a released point and check the intervening motion before reusing it. An observed death can rule out a later input only when every edit through the guarded death tick matches. Repeat samples bypass this cache. Duplicate map segments are checked by both hitboxes, ticks, player, survival and teleport state.
 
@@ -65,7 +65,7 @@ When isolated edits fail, the planner samples combinations of press and release 
 
 Max and Deep control window analysis. Pathfinder performs its own fixed timing checks independently of those profiles.
 
-Two successful full runs from the beginning must agree on the finish tick and movement of both active players at each physics command. On success, open **Macros** and select the new **Pathfinder** AFW file in the imported folder. The selected macro is preserved. Cancellation and unsuccessful verification leave no partial route in the list.
+Two successful full runs from the beginning must agree on the finish tick and movement of both active players at each physics command. On success, Pathfinder saves the verified AFW file in **Macros** and selects it for analysis. The previous level slot is backed up before replacement. If selection fails, choose the exported file manually. The end screen alone does not count as completion. Cancellation and unsuccessful verification leave no partial route in the list.
 
 ## Analysis
 

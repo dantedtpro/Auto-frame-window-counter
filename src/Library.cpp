@@ -24,7 +24,7 @@ static uint64_t runId(Run const& run) {
         h=(h^layer->m_level->m_twoPlayerMode)*1099511628211ull;
     }
     auto mod = Mod::get();
-    auto text = fmt::format("v1390|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", measureLimit(), state().profile.empty()?mod->getSettingValue<std::string>("precision"):state().profile,
+    auto text = fmt::format("v1460|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", measureLimit(), state().profile.empty()?mod->getSettingValue<std::string>("precision"):state().profile,
         mod->getSettingValue<std::string>("subframe"), mod->getSettingValue<double>("cbf-up-to"),
         mod->getSettingValue<int64_t>("survive-frames"), mod->getSettingValue<int64_t>("margin-frames"),
         mod->getSettingValue<std::string>("release-mode"), mod->getSettingValue<bool>("until-next"),
@@ -152,7 +152,7 @@ void storeAnalysis(GJGameLevel* level) {
     root["macro"] = runJson(s.macro);
     auto mode=s.profile.empty()?Mod::get()->getSettingValue<std::string>("precision"):s.profile;
     root["profile"]=mode;
-    root["modelVersion"]=1390;
+    root["modelVersion"]=1460;
     auto now=std::time(nullptr);
     char stamp[32]{};
     if(auto t=std::localtime(&now)) std::strftime(stamp,sizeof(stamp),"%Y-%m-%d %H-%M-%S",t);

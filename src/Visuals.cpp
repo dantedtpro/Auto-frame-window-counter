@@ -354,7 +354,7 @@ void refreshVisuals(GJBaseGameLayer* layer) {
     };
 
     // en el editor el contador solo se ve mientras probas
-    bool has = !s.results.empty() && s.mode != Mode::Analyze && watching();
+    bool has = !s.soloPlayback && !s.mapOnly && !s.results.empty() && s.mode != Mode::Analyze && watching();
     float y = win.height - 3;
     int count[12] = {};
     Result const* last = nullptr;

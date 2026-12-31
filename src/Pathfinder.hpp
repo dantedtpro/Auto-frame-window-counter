@@ -234,12 +234,24 @@ struct Tolerance {
                               common<previous.size()?previous[common]:1000000000);
         index=0;
         while(index<std::min(common,passed) && e[index]+147<boundary) ++index;
+        patchedEdge=std::size_t(-1);
         base=previous=e;
         passed=index;
         variant=0;
     }
+    // Only for the controller's private buffer, retained between variants.
+    std::size_t patchedEdge=std::size_t(-1);
+    bool patchTrial(Events& e) {
+        if(patchedEdge>=base.size() || e.size()!=base.size()) e=base;
+        else e[patchedEdge]=base[patchedEdge];
+        patchedEdge=index;
+        return applyOffset(e);
+    }
     bool trial(Events& e) const {
         e=base;
+        return applyOffset(e);
+    }
+    bool applyOffset(Events& e) const {
         e[index]+=offsets[variant];
         return e[index]>=1 && (!index || e[index]>e[index-1]) &&
                (index+1==e.size() || e[index]<e[index+1]);

@@ -102,6 +102,7 @@ void projClear(){s.gapKey=0;}
 void parseResults(matjson::Value root){s.results.resize(root["results"].size());}
 void saveResults(PlayLayer::Level*){}
 void save(PlayLayer::Level*,Run const&){}
+bool selectVerifiedRoute(PlayLayer::Level*,Run const& run,std::string const&){s.last=run;return true;}
 '''+library+source+''' 
 int main(){
  using namespace afw;
@@ -127,6 +128,12 @@ int main(){
  s.tick=240;stepRoute();s.tick=14640;stepRoute();
  assert(!result.empty() && !written && job.lastProblem==14640);
  pl->frozen=false;
+ result.clear();startRouteSearch(pl);
+ s.tick=498;stepRoute();
+ assert(job.best>.99f && job.best<1 && !job.reachedFinish && !written);
+ s.tick=600;stepRoute();
+ assert(job.best<1 && !job.reachedFinish && !written);
+
  result.clear();startRouteSearch(pl);
  job.failures=4095;job.frontier=300;
  s.tick=296;pl->m_gameState.m_isDualMode=true;sampleFlight(pl,s.tick);
@@ -160,6 +167,7 @@ int main(){
  }
  assert(!pl->checkpoints.stored && directLoads==0 && loaded>0);
  assert(full==2 && loaded>0 && written==1 && result.starts_with("Verified"));
+ assert(s.last.completed && s.last.imported && !s.last.inputs.empty());
  assert(s.latestRoute=="./importar/test.afw.json" && std::filesystem::exists(s.latestRoute));
  auto back=parseRun(utils::file::readJson(s.latestRoute.string()).unwrap());
  assert(back.completed && back.end==500 && back.inputs.size()==s.queue.size());
@@ -314,6 +322,7 @@ int main(){
     s.last.inputs.push_back({double(at),1,true,true});
     s.last.inputs.push_back({double(at+20+i%7),1,true,false});
  }
+ auto expectedGuide=s.last.inputs;
  int previousWrites=written, previousStarts=resets, steps=0;
  startRouteSearch(pl);
  while(result.empty() && steps<250000) {
@@ -326,7 +335,7 @@ int main(){
     stepRoute();
  }
  assert(written==previousWrites+1 && s.queue.size()==900 && resets-previousStarts==3602 && job.compared==36201);
- for(size_t i=0;i<s.queue.size();++i) assert(s.queue[i].time==s.last.inputs[i].time && s.queue[i].down==s.last.inputs[i].down);
+ for(size_t i=0;i<s.queue.size();++i) assert(s.queue[i].time==expectedGuide[i].time && s.queue[i].down==expectedGuide[i].down);
  std::cout<<steps<<" updates, "<<resets-previousStarts<<" trials"<<std::endl;
  puts("Section timing reuse and alternate channel passed");
  puts("Separate P1/P2 search and timing, dash, slope, teleport and divergent dual passed");

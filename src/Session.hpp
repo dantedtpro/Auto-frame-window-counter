@@ -181,7 +181,8 @@ struct State {
     uint64_t gapKey=0, gapGeneration=0;
     gaps::DualMap gapMap;
     std::vector<gaps::Span> gapSpans;
-    std::vector<gaps::Sample> gapTrial, gapTrail;
+    std::vector<gaps::Sample> gapTrial, gapTrail, gapBaseline;
+    gaps::Sample gapTail{};
     bool framegaps = false, gapReferenceSafe = false;
     // Separate transient map from the active historical report.
     struct MapSlot {
@@ -260,6 +261,7 @@ void stopBusy(char const* msg);
 void stepBusy(GJBaseGameLayer* layer);
 GJBaseGameLayer* activeLayer();
 bool inEditor();
+bool selectVerifiedRoute(GJGameLevel*, Run const&, std::string const&);
 void save(GJGameLevel* level, Run const& run);
 Run load(GJGameLevel* level);
 std::string overlayText();

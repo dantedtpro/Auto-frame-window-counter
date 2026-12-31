@@ -1,4 +1,5 @@
 #include "Learning.hpp"
+#include "History.hpp"
 #include "Session.hpp"
 #include <Geode/binding/EditorUI.hpp>
 #include <Geode/binding/FMODAudioEngine.hpp>
@@ -550,12 +551,37 @@ static void launch() {
     if(s.phase==5 || s.phase==6)learningReset();
     ++s.trials;
     s.invalidTiming=false;
+    s.gapTail={};
     if (s.phase == 0 && !fastChecking() && s.probeAt < s.probes.size() &&
         (s.index >= s.macro.inputs.size() || s.probes[s.probeAt].press <= s.macro.inputs[s.index].time))
         s.phase = 7;
     if(s.full && (s.phase==0 || s.phase==1 || s.phase==2 || s.phase==8 || s.phase==10))
         ++s.eta.edgeTrials;
     bool timing = (s.phase == 0 || s.phase == 2) && !fastChecking();
+    // Omitting edges preserves stable order. Copy each retained command
+    // once, without erasing and shifting the remaining macro twice.
+    auto omit=[&](size_t first,size_t second) {
+        auto const& in=s.macro.inputs;
+        s.cache.reusable=s.cache.hit=s.cache.eligible=false;
+        s.cache.insertedCount=0;
+        s.queue.clear();
+        s.queue.reserve(in.size());
+        auto append=[&](size_t a,size_t b){
+            s.queue.insert(s.queue.end(),in.begin()+a,in.begin()+b);
+        };
+        append(0,first);
+        append(first+1,second);
+        if(second<in.size()) append(second+1,in.size());
+    };
+    if(s.phase==1) {
+        s.buffer={};
+        auto release=find(s.index,false);
+        if(release>=find(s.index,true)) release=s.macro.inputs.size();
+        omit(s.index,release);
+        s.trialEnd=deadline();
+        s.settle=s.macro.inputs[release<s.macro.inputs.size()?release:s.index].time;
+        return fastRestart();
+    }
     s.centeredRoute = s.phase == 2 && s.cands[s.counts.size()] == 0;
     if (s.phase == 7) {
         if(!s.retryRoute) s.mapAt=std::chrono::steady_clock::now();
@@ -565,10 +591,7 @@ static void launch() {
         s.cache.reusable=s.cache.hit=s.cache.eligible=false;
         auto const& original=s.macro.inputs;
         if(probe.omit) {
-            s.cache.insertedCount=0;
-            s.queue.assign(original.begin(),original.end());
-            s.queue.erase(s.queue.begin()+probe.other-1);
-            s.queue.erase(s.queue.begin()+probe.omit-1);
+            omit(probe.omit-1,probe.other-1);
             s.trialEnd=probe.until;
             s.settle=probe.release;
             return fastRestart();
@@ -651,12 +674,6 @@ static void launch() {
         } else {
             s.queue[s.index].time = s.buffer.start;
         }
-    }
-    if (s.phase == 1) { // sin este click ni su release
-        s.buffer = {};
-        size_t release = find(s.index, false);
-        if (release < find(s.index, true)) s.queue.erase(s.queue.begin() + release);
-        s.queue.erase(s.queue.begin() + s.index);
     }
     double base = s.index < s.macro.inputs.size() ? s.macro.inputs[s.index].time : 0;
     if (timing) {
@@ -858,7 +875,7 @@ static bool microCandidate() {
     auto& s=state();
     auto const& inputs=s.macro.inputs;
     auto up=opt::neighbor(inputs,s.index,1);
-    if(up>=inputs.size() || inputs[up].down) return false;
+    if(up>=inputs.size() || inputs[up].down || inputs[up].practiceSeam) return false;
     return inputs[up].time-inputs[s.index].time<=1.0000001 || s.results.back().window<=1.;
 }
 
@@ -1230,7 +1247,10 @@ void stepBusy(GJBaseGameLayer* layer) {
             return e.p1==key.p1 && e.button==key.button && e.down==key.down && std::abs(e.time-at)<1.e-7;
         };
         const auto& pending=s.pending[key.p1?0:1];
-        if(std::none_of(s.queue.begin(),s.queue.begin()+std::min(s.next,s.queue.size()),matches) ||
+        auto delivered=s.queue.begin()+std::min(s.next,s.queue.size());
+        auto first=std::lower_bound(s.queue.begin(),delivered,at-1.e-7,
+            [](Input const& e,double time){return e.time<time;});
+        if(std::none_of(first,delivered,matches) ||
            std::any_of(pending.begin(),pending.end(),matches)) s.invalidTiming=true;
     }
     bool initial=s.full && !s.cutRun && (s.phase==5 || s.phase==6 || (s.phase==4 && s.fixing));
@@ -1849,6 +1869,44 @@ matjson::Value runJson(Run const& run) {
 void save(GJGameLevel* level, Run const& run) {
     if (run.inputs.empty()) return;
     (void) utils::file::writeString(utf(macroPath(level)), runJson(run).dump(matjson::NO_INDENTATION));
+}
+
+// Keep a byte-for-byte backup of the previous slot before publishing the new one.
+// An activation failure must never invalidate the independent verified export.
+bool selectVerifiedRoute(GJGameLevel* level,Run const& run,std::string const& data) {
+    auto slot=macroPath(level);
+    std::error_code ec;
+    auto old=history::read(slot);
+    if(old!=data) {
+        if(std::filesystem::exists(slot,ec)) {
+            if(old.empty()) return false;
+            auto backup=slot;
+            backup+="."+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".bak";
+            if(!history::publish(backup,old)) return false;
+        }
+        if(ec) return false;
+        auto stage=slot;
+        stage+="."+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".new";
+        if(!history::publish(stage,data)) return false;
+        std::filesystem::rename(stage,slot,ec);
+        if(ec) return false;
+    }
+    auto& s=state();
+    ++s.skillEpoch;
+    s.cur={};
+    s.last=run;
+    s.analysisNotice.clear();
+    s.temporary=s.wantTemporary=false;
+    s.reportedDeath=false;
+    s.cutPercent=-1;
+    s.end=run.end;
+    s.results.clear();
+    s.analyzed={};
+    s.lstar=s.linked=0;
+    s.cutRun=s.mapsOutdated=s.soloPlayback=false;
+    s.markersDirty=true;
+    projClear();
+    return true;
 }
 
 Run load(GJGameLevel* level) {

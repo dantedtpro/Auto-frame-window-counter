@@ -183,12 +183,16 @@ struct Map {
             }
         }
     }
+    static bool continuous(Sample a,Sample b) {
+        auto u=a.box,v=b.box;
+        return !b.teleport && b.tick==a.tick+1 && a.player==b.player &&
+            u.w==v.w && u.h==v.h && valid(v) && valid(u) &&
+            std::abs(u.x-v.x)<10 && std::abs(u.y-v.y)<std::clamp(u.h,10.f,32.f);
+    }
     void sweep(Sample a,Sample b,bool survived) {
         add(b.box,survived);
         auto u=a.box,v=b.box;
-        if (b.teleport || b.tick!=a.tick+1 || a.player!=b.player ||
-            u.w!=v.w || u.h!=v.h || !valid(v) || !valid(u) ||
-            std::abs(u.x-v.x)>=10 || std::abs(u.y-v.y)>=10) return;
+        if(!continuous(a,b)) return;
         if(u.x>v.x) std::swap(u,v);
         float dx=v.x-u.x,dy=v.y-u.y;
         if(dx<=u.w && std::abs(dy)<=u.h && (dx==0 || dy==0)) return;
