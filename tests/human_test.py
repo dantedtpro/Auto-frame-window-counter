@@ -34,7 +34,7 @@ skill::Outcomes recentAttempts(){return outcomes;}
 void logAttempt(skill::Impact hit){outcomes.add(hit);++logs;}
 PlayLayer* activeLayer(){return PlayLayer::get();}
 std::string corridorReport(){return "";}
-struct Mod {static Mod* get(){static Mod m;return &m;}template<class T>T getSettingValue(const char*){return false;}};
+struct Mod {static Mod* get(){static Mod m;return &m;}template<class T>T getSettingValue(const char*){return true;}};
 '''+cut(s,'void deathReport(bool died,','static int modeOf')+r'''
 struct Popup{
  virtual void onExit(){}
@@ -68,7 +68,15 @@ int main(){
  s.results={{100,1,true,true,3,""}};
  auto& r=s.results[0];r.early=1;r.late=1;r.personal.main.ok={-1,0,1};
  PlayLayer::get()->m_isPracticeMode=true;
- deathReport(true,{});assert(!r.habit.n);
+ deathReport(true,{});assert(!r.habit.n && s.feedback.contains("in window"));
+ s.cur.inputs[0].time=103;deathReport(true,{});assert(s.feedback.contains("2.00 ticks late"));
+ s.cur.inputs[0].time=97;deathReport(true,{});assert(s.feedback.contains("2.00 ticks early"));
+ r.personal.main.ok={-1,0,1,5,6};s.cur.inputs[0].time=104;deathReport(true,{});
+ assert(s.feedback.contains("1.00 ticks early"));
+ s.cur.inputs.clear();deathReport(true,{});assert(s.feedback.contains("missed press, closed 44.00"));
+ s.tick=0;deathReport(true,{});assert(s.feedback.contains("tick unavailable"));
+ s.tick=450;deathReport(true,{});assert(s.feedback.contains("no recent"));
+ s.tick=150;s.cur=s.analyzed;r.personal.main.ok={-1,0,1};
  PlayLayer::get()->m_isPracticeMode=false;
  s.cur.stitched=true;deathReport(true,{});assert(!r.habit.n);
  s.cur.stitched=false;

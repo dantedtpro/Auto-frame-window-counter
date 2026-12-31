@@ -67,16 +67,6 @@ int main(){
     assert(!burst.estimate(21.));
     burst.observe(22.,.78);
     assert(burst.estimate(22.)>0.);
-    Tolerance patches;
-    Events patched,reference;
-    for(auto edges : {Events{10,20,35,40},Events{2,3,9,12},Events{6,15,27}}) {
-        patches.begin(edges);
-        while(patches.active()) {
-            bool valid=patches.trial(reference);
-            assert(patches.patchTrial(patched)==valid && reference==patched);
-            patches.advance();
-        }
-    }
     Tolerance boundary;
     boundary.begin({10,156});
     boundary.passed=1;

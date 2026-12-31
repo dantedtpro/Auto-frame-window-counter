@@ -227,7 +227,10 @@ struct Tolerance {
     int variant=0;
     bool active() const {return index<base.size();}
     int until() const {return base[index]+144;}
-    void begin(Events const& e) {
+    bool narrow=false;
+    double fraction() const {return narrow?(variant-2)*.5:variant*.25;}
+    void begin(Events const& e,bool extreme=false) {
+        narrow=extreme;
         auto mismatch=std::mismatch(e.begin(),e.end(),previous.begin(),previous.end());
         auto common=std::size_t(mismatch.first-e.begin());
         int boundary=std::min(common<e.size()?e[common]:1000000000,
@@ -237,7 +240,7 @@ struct Tolerance {
         patchedEdge=std::size_t(-1);
         base=previous=e;
         passed=index;
-        variant=0;
+        variant=narrow?2:0;
     }
     // Only for the controller's private buffer, retained between variants.
     std::size_t patchedEdge=std::size_t(-1);
@@ -257,7 +260,7 @@ struct Tolerance {
                (index+1==e.size() || e[index]<e[index+1]);
     }
     void advance() {
-        if(++variant==4) {variant=0; passed=++index;}
+        if(++variant==4) {variant=narrow?2:0; passed=++index;}
     }
 };
 
@@ -376,10 +379,11 @@ struct Planner {
     // If a shifted input died at D, every proposed centre which must
     // test that same input through D is unsafe. A changed suffix before
     // D is never pruned. Only call after confirming from the start.
-    void rejectTiming(Events const& trial,std::size_t i,int death) {
+    void rejectTiming(Events const& trial,std::size_t i,int death,int radius=2) {
         if(i>=trial.size() || death<trial[i]) return;
         auto prefix=Events(trial.begin(),std::upper_bound(trial.begin(),trial.end(),death));
         for(int d : {0,-1,1,-2,2}) {
+            if(std::abs(d)>radius) continue;
             int centre=trial[i]+d;
             if(centre<1 || centre>death || centre+144<death) continue;
             prefix[i]=centre;

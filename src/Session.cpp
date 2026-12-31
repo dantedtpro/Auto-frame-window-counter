@@ -1,5 +1,4 @@
 #include "Learning.hpp"
-#include "History.hpp"
 #include "Session.hpp"
 #include <Geode/binding/EditorUI.hpp>
 #include <Geode/binding/FMODAudioEngine.hpp>
@@ -60,7 +59,14 @@ void closeAttempt(bool completed) {
 void deathReport(bool died,skill::Impact impact) {
     auto& s = state();
     s.feedback.clear();
-    if (s.results.empty() || s.temporary || (s.partial && PlayLayer::get() && PlayLayer::get()->m_startPosObject)) return;
+    if(busy()) return;
+    bool show=died && Mod::get()->getSettingValue<bool>("death-report");
+    if(show) {
+        s.feedbackAt=std::chrono::steady_clock::now();
+        s.feedback=s.tick<=0?"Died: death tick unavailable":"Died: no recent measured window";
+    }
+    if(s.tick<=0 || s.mapsOutdated || s.results.empty() || s.temporary ||
+       (s.partial && PlayLayer::get() && PlayLayer::get()->m_startPosObject)) return;
     int const now = s.tick;
     auto pl=PlayLayer::get();
     const bool real=pl && !pl->m_isPracticeMode && !s.partial && !s.cur.stitched &&
@@ -71,7 +77,7 @@ void deathReport(bool died,skill::Impact impact) {
     std::vector<bool> used(s.results.size(), false);
     double worst = -1;      // momento del fallo mas reciente
     std::string text;
-    bool flying = false, differs = false;
+    double unmatched=-1;
     for (auto const& in : s.cur.inputs) {
         if(in.time<s.from || in.practiceSeam)continue;
         auto it = std::lower_bound(s.results.begin(), s.results.end(), in.time - 24,
@@ -82,9 +88,11 @@ void deathReport(bool died,skill::Impact impact) {
             if (used[k] || r.stale || !r.valid() || (real && r.mode!=in.mode) || r.time<s.from || r.button != in.button || r.p1 != in.p1 || r.down != in.down) continue;
             if (best == s.results.size() || std::abs(r.time - in.time) < std::abs(s.results[best].time - in.time)) best = k;
         }
-        bool recent = now - in.time <= 240;
-        if (recent && in.fly) flying = true;
-        if (best == s.results.size()) { if (recent && (in.down || in.fly)) differs = true; continue; }
+        bool recent = in.time<=now+1 && now-in.time<=150;
+        if (best == s.results.size()) {
+            if(recent && (in.down || in.fly)) unmatched=std::max(unmatched,in.time);
+            continue;
+        }
         auto& r = s.results[best];
         used[best] = true;
         double d = in.time - r.time;
@@ -92,22 +100,32 @@ void deathReport(bool died,skill::Impact impact) {
             r.habit.add(d);
             r.personal.observe({attempt,d,false});
         }
-        double out = d > r.late ? d - r.late : -r.early - d;
-        if (recent && out > 1e-3 && in.time > worst) {
-            worst = in.time;
-            text = fmt::format("Died: {:.2f} frames {} ({:.1f} ms)", std::abs(d), d > 0 ? "late" : "early", std::abs(d) * 1000 / 240);
+        if(show && recent && in.time>worst && in.mode==r.mode) {
+            worst=in.time;
+            auto const& mask=r.personal.main;
+            auto edge=in.down?"press":"release";
+            if(mask.ok.empty() && (r.early<0 || r.late<0 ||
+               (r.early==0 && r.late==0 && (r.window!=1 || r.fine)))) {
+                text="Died: measured bounds unavailable";
+                continue;
+            }
+            double off=mask.distance(d,r.early,r.late);
+            if(std::abs(off)<1.e-6) text=fmt::format("Died: {} in window (0 ticks off)",edge);
+            else text=fmt::format("Died: {} {:.2f} ticks {}",edge,std::abs(off),off>0?"late":"early");
         }
     }
     for (size_t k = 0; k < s.results.size(); ++k) {
         auto& r = s.results[k];
-        double end = r.time + r.late;
+        auto const& mask=r.personal.main;
+        double end=r.time+(mask.ok.empty() || mask.div<=0?r.late:double(mask.ok.back())/mask.div);
         if(real && !used[k] && !r.stale && r.valid() && !r.extra && end<now && r.time>=s.from)
             r.personal.observe({attempt,0,true});
-        if (used[k] || !r.valid() || !r.down || r.extra || r.time < s.from || end >= now || now - end > 240) continue;
-        differs = true;
+        if (!show || used[k] || r.stale || !r.valid() || !r.down || r.extra ||
+            r.time<s.from || end>=now || now-end>150 ||
+            (mask.ok.empty() && !r.early && !r.late && (r.window!=1 || r.fine))) continue;
         if (end > worst) {
             worst = end;
-            text = fmt::format("Died: no click, window closed {:.0f} frames ago ({:.1f} ms)", now - end, (now - end) * 1000 / 240);
+            text=fmt::format("Died: missed press, closed {:.2f} ticks ago",now-end);
         }
     }
     if(real) {
@@ -122,15 +140,9 @@ void deathReport(bool died,skill::Impact impact) {
         impact.attempt=attempt;impact.died=died;impact.tick=now;
         logAttempt(impact);
     }
-    if (!died || !Mod::get()->getSettingValue<bool>("death-report")) return;
-    auto layer = activeLayer();
-    bool flyNow = layer && layer->m_player1 &&
-        (layer->m_player1->m_isShip || layer->m_player1->m_isDart || layer->m_player1->m_isSwing);
-    // volando con otro patron de clicks no se comparan clicks sino el recorrido
-    if (flyNow && (differs || text.empty())) text = corridorReport();
-    else if (flying && differs) return;
-    s.feedback = text;
-    s.feedbackAt = std::chrono::steady_clock::now();
+    if(!show) return;
+    if(unmatched>=0 && unmatched>=worst) s.feedback="Died: no matching recent input";
+    else if(!text.empty()) s.feedback=text;
 }
 
 static int modeOf(PlayerObject* p) {
@@ -364,6 +376,7 @@ void stopBusy(char const* msg) {
     bool const wasPlay = s.mode == Mode::Play;
     if(s.phase==routePhase) {
         clearRoute();
+        clearRoutePreview();
         s.phase=0;
     }
     if (s.phase == 9) {
@@ -551,37 +564,12 @@ static void launch() {
     if(s.phase==5 || s.phase==6)learningReset();
     ++s.trials;
     s.invalidTiming=false;
-    s.gapTail={};
     if (s.phase == 0 && !fastChecking() && s.probeAt < s.probes.size() &&
         (s.index >= s.macro.inputs.size() || s.probes[s.probeAt].press <= s.macro.inputs[s.index].time))
         s.phase = 7;
     if(s.full && (s.phase==0 || s.phase==1 || s.phase==2 || s.phase==8 || s.phase==10))
         ++s.eta.edgeTrials;
     bool timing = (s.phase == 0 || s.phase == 2) && !fastChecking();
-    // Omitting edges preserves stable order. Copy each retained command
-    // once, without erasing and shifting the remaining macro twice.
-    auto omit=[&](size_t first,size_t second) {
-        auto const& in=s.macro.inputs;
-        s.cache.reusable=s.cache.hit=s.cache.eligible=false;
-        s.cache.insertedCount=0;
-        s.queue.clear();
-        s.queue.reserve(in.size());
-        auto append=[&](size_t a,size_t b){
-            s.queue.insert(s.queue.end(),in.begin()+a,in.begin()+b);
-        };
-        append(0,first);
-        append(first+1,second);
-        if(second<in.size()) append(second+1,in.size());
-    };
-    if(s.phase==1) {
-        s.buffer={};
-        auto release=find(s.index,false);
-        if(release>=find(s.index,true)) release=s.macro.inputs.size();
-        omit(s.index,release);
-        s.trialEnd=deadline();
-        s.settle=s.macro.inputs[release<s.macro.inputs.size()?release:s.index].time;
-        return fastRestart();
-    }
     s.centeredRoute = s.phase == 2 && s.cands[s.counts.size()] == 0;
     if (s.phase == 7) {
         if(!s.retryRoute) s.mapAt=std::chrono::steady_clock::now();
@@ -591,7 +579,10 @@ static void launch() {
         s.cache.reusable=s.cache.hit=s.cache.eligible=false;
         auto const& original=s.macro.inputs;
         if(probe.omit) {
-            omit(probe.omit-1,probe.other-1);
+            s.cache.insertedCount=0;
+            s.queue.assign(original.begin(),original.end());
+            s.queue.erase(s.queue.begin()+probe.other-1);
+            s.queue.erase(s.queue.begin()+probe.omit-1);
             s.trialEnd=probe.until;
             s.settle=probe.release;
             return fastRestart();
@@ -674,6 +665,12 @@ static void launch() {
         } else {
             s.queue[s.index].time = s.buffer.start;
         }
+    }
+    if (s.phase == 1) { // sin este click ni su release
+        s.buffer = {};
+        size_t release = find(s.index, false);
+        if (release < find(s.index, true)) s.queue.erase(s.queue.begin() + release);
+        s.queue.erase(s.queue.begin() + s.index);
     }
     double base = s.index < s.macro.inputs.size() ? s.macro.inputs[s.index].time : 0;
     if (timing) {
@@ -875,7 +872,7 @@ static bool microCandidate() {
     auto& s=state();
     auto const& inputs=s.macro.inputs;
     auto up=opt::neighbor(inputs,s.index,1);
-    if(up>=inputs.size() || inputs[up].down || inputs[up].practiceSeam) return false;
+    if(up>=inputs.size() || inputs[up].down) return false;
     return inputs[up].time-inputs[s.index].time<=1.0000001 || s.results.back().window<=1.;
 }
 
@@ -1247,10 +1244,7 @@ void stepBusy(GJBaseGameLayer* layer) {
             return e.p1==key.p1 && e.button==key.button && e.down==key.down && std::abs(e.time-at)<1.e-7;
         };
         const auto& pending=s.pending[key.p1?0:1];
-        auto delivered=s.queue.begin()+std::min(s.next,s.queue.size());
-        auto first=std::lower_bound(s.queue.begin(),delivered,at-1.e-7,
-            [](Input const& e,double time){return e.time<time;});
-        if(std::none_of(first,delivered,matches) ||
+        if(std::none_of(s.queue.begin(),s.queue.begin()+std::min(s.next,s.queue.size()),matches) ||
            std::any_of(pending.begin(),pending.end(),matches)) s.invalidTiming=true;
     }
     bool initial=s.full && !s.cutRun && (s.phase==5 || s.phase==6 || (s.phase==4 && s.fixing));
@@ -1869,44 +1863,6 @@ matjson::Value runJson(Run const& run) {
 void save(GJGameLevel* level, Run const& run) {
     if (run.inputs.empty()) return;
     (void) utils::file::writeString(utf(macroPath(level)), runJson(run).dump(matjson::NO_INDENTATION));
-}
-
-// Keep a byte-for-byte backup of the previous slot before publishing the new one.
-// An activation failure must never invalidate the independent verified export.
-bool selectVerifiedRoute(GJGameLevel* level,Run const& run,std::string const& data) {
-    auto slot=macroPath(level);
-    std::error_code ec;
-    auto old=history::read(slot);
-    if(old!=data) {
-        if(std::filesystem::exists(slot,ec)) {
-            if(old.empty()) return false;
-            auto backup=slot;
-            backup+="."+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".bak";
-            if(!history::publish(backup,old)) return false;
-        }
-        if(ec) return false;
-        auto stage=slot;
-        stage+="."+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".new";
-        if(!history::publish(stage,data)) return false;
-        std::filesystem::rename(stage,slot,ec);
-        if(ec) return false;
-    }
-    auto& s=state();
-    ++s.skillEpoch;
-    s.cur={};
-    s.last=run;
-    s.analysisNotice.clear();
-    s.temporary=s.wantTemporary=false;
-    s.reportedDeath=false;
-    s.cutPercent=-1;
-    s.end=run.end;
-    s.results.clear();
-    s.analyzed={};
-    s.lstar=s.linked=0;
-    s.cutRun=s.mapsOutdated=s.soloPlayback=false;
-    s.markersDirty=true;
-    projClear();
-    return true;
 }
 
 Run load(GJGameLevel* level) {

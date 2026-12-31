@@ -152,6 +152,7 @@ class $modify(PlayerObject) {
 class $modify(PlayLayer) {
     bool init(GJGameLevel* level, bool dontCreateObjects) {
         auto& s = afw::state();
+        afw::clearRoutePreview();
         s = afw::State{};
         if (!PlayLayer::init(level, dontCreateObjects)) return false;
         afw::learningOpen(this);
@@ -175,7 +176,15 @@ class $modify(PlayLayer) {
         afw::startAttempt();
         bool previous=session.checkpointIO;
         session.checkpointIO=true;
+        // Restore the level counters immediately, including the final reset
+        // during stopBusy. Leave actual user resets and global stats alone.
+        bool simulation=session.mode==afw::Mode::Analyze && session.resetting;
         PlayLayer::resetLevel();
+        if(simulation && m_level) {
+            m_level->m_attempts=session.attempts;
+            m_level->m_jumps=session.jumps;
+            m_level->m_clicks=session.clicks;
+        }
         session.checkpointIO=previous;
     }
 

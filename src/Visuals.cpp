@@ -71,7 +71,24 @@ void clearRings(GJBaseGameLayer* layer) {
     state().markersDirty = true;
 }
 
+// The world and HUD can change parents during a reset. Keep the two
+// preview roots so teardown can detach them even after that swap.
+static Ref<CCDrawNode> liveInk;
+static Ref<CCLayerColor> livePanel;
+void clearRoutePreview() {
+    if(liveInk) {
+        liveInk->clear();
+        liveInk->removeFromParent();
+        liveInk=nullptr;
+    }
+    if(livePanel) {
+        livePanel->removeFromParent();
+        livePanel=nullptr;
+    }
+}
+
 void clearReplayHUD(GJBaseGameLayer* layer) {
+    clearRoutePreview();
     clearRings(layer);
     if(layer && layer->m_objectLayer)
         if(auto trace=layer->m_objectLayer->getChildByID("route-live"_spr)) trace->removeFromParent();
@@ -211,7 +228,9 @@ static void drawNote(CCNode* hud, float scale) {
 // Draw once per displayed frame. Simulation samples stay in world space.
 static void drawRouteView(GJBaseGameLayer* layer,CCNode* hud) {
     auto const& live=routeView();
-    if(!live.enabled || !layer->m_objectLayer) return;
+    if(!live.enabled || !layer->m_objectLayer || state().resetting) return;
+    if((liveInk && liveInk->getParent()!=layer->m_objectLayer) ||
+       (livePanel && livePanel->getParent()!=hud)) clearRoutePreview();
     auto world=layer->m_objectLayer;
     auto ink=static_cast<CCDrawNode*>(world->getChildByID("route-live"_spr));
     if(!ink) {
@@ -219,6 +238,7 @@ static void drawRouteView(GJBaseGameLayer* layer,CCNode* hud) {
         ink->setID("route-live"_spr);
         world->addChild(ink,10001);
     }
+    liveInk=ink;
     ink->clear();
     auto trail=[&](route::Live::Trail const& path,ccColor4F tint,float radius) {
         for(int i=1;i<path.count;++i) {
@@ -253,6 +273,7 @@ static void drawRouteView(GJBaseGameLayer* layer,CCNode* hud) {
             bar->addChild(label);
         }
     }
+    livePanel=bar;
     bar->setPosition({win.width*.5f-139.f,win.height-55.f});
     auto title=static_cast<CCLabelBMFont*>(bar->getChildByID("attempt"));
     auto detail=static_cast<CCLabelBMFont*>(bar->getChildByID("impact"));
@@ -288,6 +309,7 @@ void refreshVisuals(GJBaseGameLayer* layer) {
         auto death = deathLabel(parent);
         death->setVisible(true);
         setText(death, overlayText());
+        death->limitLabelWidth(CCDirector::get()->getWinSize().width-10.f,.28f,.15f);
         auto pl = PlayLayer::get();
         if (pl && pl->m_isPracticeMode && setting<bool>("rhythm-bar")) drawBar(parent);
         return;
@@ -354,7 +376,7 @@ void refreshVisuals(GJBaseGameLayer* layer) {
     };
 
     // en el editor el contador solo se ve mientras probas
-    bool has = !s.soloPlayback && !s.mapOnly && !s.results.empty() && s.mode != Mode::Analyze && watching();
+    bool has = !s.results.empty() && s.mode != Mode::Analyze && watching();
     float y = win.height - 3;
     int count[12] = {};
     Result const* last = nullptr;

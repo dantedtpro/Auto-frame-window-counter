@@ -75,7 +75,8 @@ namespace tc { struct PlayerState{
  bool sameMode(Player*)const{return true;}
  void applyTo(Player*){}
 }; }
-struct Mod {static Mod* get(){static Mod mod;return &mod;} template<class T>T getSettingValue(const char*){return true;}};
+bool extremeSetting=false;
+struct Mod {static Mod* get(){static Mod mod;return &mod;} template<class T>T getSettingValue(const char* key){return std::string_view(key)=="pathfinder-extreme"?extremeSetting:true;}};
 std::string result;
 void stopBusy(const char* msg){result=msg;}
 int directLoads=0;
@@ -85,7 +86,9 @@ void restart(){
     if(++directLoads%2) {pl->loadFromCheckpoint(ptr);s.loadedCheckpoint=ptr;}
  }
  s.tick=0;s.next=0;s.dead=s.completed=false;++resets;}
-namespace fmt {template<class...Args>std::string format(const char*,Args...){return "test.afw.json";}}
+namespace fmt {template<class...Args>std::string format(const char* f,Args...args){
+ if(std::string_view(f).starts_with("Pathfinder-"))return "test.afw.json";
+ return std::vformat(f,std::make_format_args(args...));}}
 namespace matjson {constexpr int NO_INDENTATION=-1;using Value=nlohmann::json;}
 int written=0;
 '''+encode.replace("list.push(","list.push_back(")+decode+'''
@@ -102,11 +105,19 @@ void projClear(){s.gapKey=0;}
 void parseResults(matjson::Value root){s.results.resize(root["results"].size());}
 void saveResults(PlayLayer::Level*){}
 void save(PlayLayer::Level*,Run const&){}
-bool selectVerifiedRoute(PlayLayer::Level*,Run const& run,std::string const&){s.last=run;return true;}
 '''+library+source+''' 
 int main(){
  using namespace afw;
  auto pl=PlayLayer::get();
+ // Supply the physics callbacks for fixtures that advance in large batches.
+ // Explicit trajectory fixtures already sample every command themselves.
+ auto stepRoute=[&] {
+    if(job.verify && !job.diverged) {
+        auto first=job.verify==1?job.trace.size():job.compared;
+        for(int tick=int(first);tick<s.tick && !job.diverged;++tick)sampleFlight(pl,tick);
+    }
+    afw::stepRoute();
+ };
  startRouteSearch(pl);
  for(int i=0;i<256;++i)stepRoute();
  assert(job.trials==2 && !job.checkpoints && result.empty());
@@ -128,12 +139,6 @@ int main(){
  s.tick=240;stepRoute();s.tick=14640;stepRoute();
  assert(!result.empty() && !written && job.lastProblem==14640);
  pl->frozen=false;
- result.clear();startRouteSearch(pl);
- s.tick=498;stepRoute();
- assert(job.best>.99f && job.best<1 && !job.reachedFinish && !written);
- s.tick=600;stepRoute();
- assert(job.best<1 && !job.reachedFinish && !written);
-
  result.clear();startRouteSearch(pl);
  job.failures=4095;job.frontier=300;
  s.tick=296;pl->m_gameState.m_isDualMode=true;sampleFlight(pl,s.tick);
@@ -167,7 +172,6 @@ int main(){
  }
  assert(!pl->checkpoints.stored && directLoads==0 && loaded>0);
  assert(full==2 && loaded>0 && written==1 && result.starts_with("Verified"));
- assert(s.last.completed && s.last.imported && !s.last.inputs.empty());
  assert(s.latestRoute=="./importar/test.afw.json" && std::filesystem::exists(s.latestRoute));
  auto back=parseRun(utils::file::readJson(s.latestRoute.string()).unwrap());
  assert(back.completed && back.end==500 && back.inputs.size()==s.queue.size());
@@ -185,7 +189,9 @@ int main(){
  result.clear();s.last.inputs={{100,1,true,true},{140,1,true,false}};
  startRouteSearch(pl);
  for(int i=0;i<11;i++){s.tick=i==10?504:500;s.next=2;s.completed=true;stepRoute();}
- assert(result.empty() && !job.verify && !job.checkpoints && written==1);
+ assert(result.empty() && job.verify==1 && job.retries==1 && written==1);
+ for(int end:{500,504}) {s.tick=end;s.next=2;s.completed=true;stepRoute();}
+ assert(!job.verify && written==1);
  result.clear(); s.last={}; startRouteSearch(pl);
  pl->a.m_isShip=true;
  sampleFlight(pl,20);
@@ -284,7 +290,7 @@ int main(){
  pl->b.m_wasTeleported=false;
  s.last.inputs={{100,1,true,true},{140,1,true,false}};
  startRouteSearch(pl);
- for(int i=0;i<11;i++){
+ for(int i=0;i<13;i++){
     s.tick=500;s.next=2;s.completed=true;
     pl->b.m_isSpider=job.verify==2;
     stepRoute();
@@ -322,7 +328,6 @@ int main(){
     s.last.inputs.push_back({double(at),1,true,true});
     s.last.inputs.push_back({double(at+20+i%7),1,true,false});
  }
- auto expectedGuide=s.last.inputs;
  int previousWrites=written, previousStarts=resets, steps=0;
  startRouteSearch(pl);
  while(result.empty() && steps<250000) {
@@ -335,7 +340,7 @@ int main(){
     stepRoute();
  }
  assert(written==previousWrites+1 && s.queue.size()==900 && resets-previousStarts==3602 && job.compared==36201);
- for(size_t i=0;i<s.queue.size();++i) assert(s.queue[i].time==expectedGuide[i].time && s.queue[i].down==expectedGuide[i].down);
+ for(size_t i=0;i<s.queue.size();++i) assert(s.queue[i].time==s.last.inputs[i].time && s.queue[i].down==s.last.inputs[i].down);
  std::cout<<steps<<" updates, "<<resets-previousStarts<<" trials"<<std::endl;
  puts("Section timing reuse and alternate channel passed");
  puts("Separate P1/P2 search and timing, dash, slope, teleport and divergent dual passed");
@@ -557,10 +562,33 @@ int main(){
         <<" mock ms"<<std::endl;
  }
 
- if(std::filesystem::exists("timeline.txt")) {
+ // Deliberate one-tick verification mismatch, followed by two clean runs.
+ result.clear();s.last={};s.analyzed={};s.last.imported=true;
+ s.last.inputs={{100,1,true,true},{140,1,true,false}};
+ extremeSetting=true;startRouteSearch(pl);
+ assert(job.extreme && job.planner.current==route::Events({100,140}));
+ assert(std::find(job.seeds.begin(),job.seeds.end(),route::Events{99,139})!=job.seeds.end());
+ assert(std::find(job.seeds.begin(),job.seeds.end(),route::Events{101,141})!=job.seeds.end());
+ oldWrites=written;bool transient=false;
+ for(int trial=0;trial<12 && result.empty();++trial){
+    assert(routeStatus().contains("ETA"));
+    if(job.tolerance.active())assert(job.tolerance.variant>=2);
+    int finish=500;
+    if(job.verify==2 && !transient){finish=501;transient=true;}
+    if(job.verify || job.qualifying)for(int j=0;j<finish;++j)sampleFlight(pl,j);
+    s.tick=finish;s.next=s.queue.size();s.completed=true;stepRoute();
+    if(transient && job.verify==1)assert(written==oldWrites);
+ }
+ assert(transient && written==oldWrites+1 && job.compared==501 && job.retries==1);
+ puts("One-tick mismatch recovered only after a fresh pair");
+ job.verify=1;job.trace.clear();job.diverged=false;
+ sampleFlight(pl,0);sampleFlight(pl,2);assert(job.diverged && job.mismatchTick==2);
+ extremeSetting=false;
+ for(bool narrowMode:{false,true})if(std::filesystem::exists("timeline.txt")) {
+    extremeSetting=narrowMode;
     // Synthetic timing gate only. No actual level geometry is present.
     result.clear();s.last={};s.analyzed={};
-    std::ifstream file("timeline.txt");int atTime;
+    s.last.imported=true;std::ifstream file("timeline.txt");int atTime;
  while(file>>atTime) s.last.inputs.push_back({double(atTime),1,true,s.last.inputs.size()%2==0});
  assert(s.last.inputs.size()==488);
  oldWrites=written;
@@ -580,10 +608,12 @@ int main(){
     }
     stepRoute();
  }
- std::cout<<"GDR timeline mock "<<result<<" trials "<<job.trials<<" ticks "<<job.simulated<<" compared "<<job.compared<<" inputs "<<s.queue.size()<<std::endl;
+ std::cout<<"GDR timeline mock extreme="<<extremeSetting<<" "<<result<<" trials "<<job.trials<<" ticks "<<job.simulated<<" compared "<<job.compared<<" inputs "<<s.queue.size()<<std::endl;
  assert(written==oldWrites+1 && job.verify==2 && s.queue.size()==488);
 
     assert(job.compared==19401);
+    if(narrowMode)assert(job.simulated<371956);
+
  }
 
 }

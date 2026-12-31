@@ -47,6 +47,18 @@ struct Mask {
     double previous=0;
     int div=1;
     std::vector<int> ok;
+    // Consecutive samples form one interval. Do not bridge a hole
+    // between two components. The sign describes the actual input.
+    double distance(double delta,double early,double late) const {
+        if(ok.empty() || div<=0) return delta-std::clamp(delta,-early,late);
+        double scaled=delta*div;
+        auto next=std::lower_bound(ok.begin(),ok.end(),scaled);
+        if(next==ok.end()) return delta-double(ok.back())/div;
+        if(next==ok.begin()) return delta-double(*next)/div;
+        int prev=*(next-1);
+        if(*next-prev==1) return 0;
+        return delta-double(scaled-prev<=*next-scaled?prev:*next)/div;
+    }
     bool hit(double delta) const {
         return std::binary_search(ok.begin(),ok.end(),int(std::lround(delta*div)));
     }

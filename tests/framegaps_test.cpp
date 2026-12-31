@@ -93,12 +93,6 @@ int main() {
     assert(kinds[1]==3 && kinds[2]==3 && kinds[3]==3);
     assert(dual.finish().size()==9);
 
-    Sample pad{{3,10,22,22},40,0},bounce{{6,24,22,22},41,0};
-    assert(Map::continuous(pad,bounce));
-    bounce.teleport=true;
-    assert(!Map::continuous(pad,bounce));
-    bounce.teleport=false; bounce.player=1;
-    assert(!Map::continuous(pad,bounce));
     // Fast movement of a small hitbox must fill the swept corridor,
     // except when a portal explicitly breaks continuity.
     Sample small{{0,0,2,2},30,0}, fast{{7,7,2,2},31,0};

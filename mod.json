@@ -5,7 +5,7 @@
   },
   "id": "dantedtpro.auto-frame-window",
   "name": "Auto Frame Window Counter",
-  "version": "v1.46.0",
+  "version": "v1.47.0",
   "developer": "dantedtpro",
   "description": "Measures frame windows by replaying your run or a macro. For practice and analysis only.",
   "settings": {
@@ -35,7 +35,7 @@
     },
     "release-mode": {
       "name": "Measure releases",
-      "description": "Choose which button releases to measure. All includes every mode. Press windows are measured separately.",
+      "description": "Which releases get a window. Ship, wave, robot is where letting go matters.",
       "type": "string",
       "default": "Ship, wave, robot, swing",
       "one-of": [
@@ -161,6 +161,12 @@
       "type": "bool",
       "default": true
     },
+    "pathfinder-extreme": {
+      "name": "Pathfinder: extreme levels",
+      "description": "Check timing at -1 and +1 tick instead of both 1 and 2 ticks. Allow longer searches without progress. Two matching full runs are still required.",
+      "type": "bool",
+      "default": false
+    },
     "pathfinder-live": {
       "name": "Pathfinder Live",
       "description": "Watch current and failed paths, player tracks and the last collision during search. Overrides Hide level for Pathfinder only.",
@@ -215,7 +221,7 @@
     },
     "death-report": {
       "name": "Death reason",
-      "description": "Only when you die: how far off the failing click was. In ship, wave and swing it stays quiet unless your clicks match the macro pattern.",
+      "description": "Compare the latest input with the nearest measured window. One tick is 1/240 s. Missed shows time since closing. The last input may not be the cause.",
       "type": "bool",
       "default": true
     },
@@ -335,7 +341,7 @@
     },
     "auto-replay": {
       "name": "Replay when finished",
-      "description": "Play the result immediately. Analyze gaps only plays the map without window bands or window sounds.",
+      "description": "When an analysis ends in play mode, the run is replayed right away with its frame windows.",
       "type": "bool",
       "default": true
     },
@@ -365,7 +371,7 @@
     },
     "window-sound": {
       "name": "Window sound",
-      "description": "Plays a sound when each frame window appears. Each size has its own sound. Always silent in Analyze gaps only.",
+      "description": "Plays a sound when each frame window appears. Each size has its own sound.",
       "type": "bool",
       "default": true
     },

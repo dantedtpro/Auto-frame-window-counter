@@ -14,8 +14,6 @@ namespace afw {
 void projClear() {
     auto& s = state();
     s.gapReferenceSafe = false;
-    s.gapBaseline.clear();
-    s.gapTail={};
     s.gapKey=s.gapGeneration=0;
     s.gapMap.clear();
     s.gapSpans.clear();
@@ -68,9 +66,7 @@ void projTick(GJBaseGameLayer* layer) {
         if (s.refLift.size() <= t) s.refLift.resize(t + 1, 0.f);
         s.refLift[t] = lift(layer->m_player1);
         if (s.temporary) return;
-        if(s.gapBaseline.size()<=t) s.gapBaseline.resize(t+1);
-        s.gapBaseline[t]={box,s.tick,0,layer->m_player1->m_wasTeleported};
-        s.gapTrial.push_back(s.gapBaseline[t]);
+        s.gapTrial.push_back({box,s.tick,0,layer->m_player1->m_wasTeleported});
         if (layer->m_gameState.m_isDualMode && layer->m_player2)
             s.gapTrial.push_back({boxOf(layer->m_player2),s.tick,1,layer->m_player2->m_wasTeleported});
     } else {
@@ -78,21 +74,11 @@ void projTick(GJBaseGameLayer* layer) {
             s.trial.push_back({s.tick, pos.y});
         bool dual = layer->m_gameState.m_isDualMode && layer->m_player2;
         auto box=boxOf(layer->m_player1);
-        gaps::Sample now{box,s.tick,0,layer->m_player1->m_wasTeleported};
-        // Deduplicate whole segments, never just one end. A branch that
-        // rejoins at a pad still has a distinct approach to that hitbox.
-        auto prev=s.gapTail;
-        bool adjacent=prev.tick+1==s.tick && prev.box.w>0;
-        auto matches=[&](gaps::Sample const& sample) {
-            return s.gapReferenceSafe && std::size_t(sample.tick)<s.gapBaseline.size()
-                && s.gapBaseline[sample.tick]==sample;
-        };
-        if(dual || !matches(now) || (adjacent && !matches(prev))) {
-            if(adjacent && (s.gapTrial.empty() || s.gapTrial.back().tick!=prev.tick))
-                s.gapTrial.push_back(prev);
-            s.gapTrial.push_back(now);
-        }
-        s.gapTail=now;
+        if (!s.gapReferenceSafe || dual || t >= s.refPos.size() || t>=s.refHalf.size() ||
+            pos.x != s.refPos[t].x || pos.y != s.refPos[t].y ||
+            box.h!=2*s.refHalf[t] || box.w!=box.h || t>=s.refLift.size() ||
+            lift(layer->m_player1)!=s.refLift[t] || layer->m_player1->m_wasTeleported)
+            s.gapTrial.push_back({box,s.tick,0,layer->m_player1->m_wasTeleported});
         if (dual) s.gapTrial.push_back({boxOf(layer->m_player2),s.tick,1,layer->m_player2->m_wasTeleported});
     }
 }
@@ -392,10 +378,6 @@ void buildGaps(CCNode* root) {
             batch.failed->band(x,x+1,l,r);
         }
     });
-    // Render the last fraction separately. Never commit a render pose
-    // to the physics trail, even at low FPS or while the camera rolls.
-    Tiles::make(root,5,{.13f,.65f,.95f,1.f})->setID("tip1");
-    Tiles::make(root,5,{.18f,.81f,1.f,1.f})->setID("tip2");
     auto front = CCDrawNode::create();
     front->setID("front");
     root->addChild(front, 6);
@@ -422,34 +404,8 @@ void drawGaps(GJBaseGameLayer* layer, CCNode* view) {
         prev=sample;
     }
     s.gapTrail.clear();
-    for (int n = 0; n < 2; ++n) {
-        auto tip=static_cast<Tiles*>(view->getChildByID(n?"tip2":"tip1"));
-        tip->points.clear();
-        tip->colors.clear();
-        if(n>=playerCount) continue;
+    for (int n = 0; n < playerCount; ++n) {
         auto r = current[n];
-        auto prev=s.lastPlayed[n];
-        auto player=n?layer->m_player2:layer->m_player1;
-        if(prev.tick==s.tick && prev.box.w>0 && prev.box!=r && !player->m_wasTeleported) {
-            gaps::Sample live{r,s.tick+1,n,false};
-            if(gaps::Map::continuous(prev,live)) {
-                // Sweep the leading corners in object space, clipped at
-                // the live outline. No extrapolation past a teleport.
-                auto u=prev.box,v=r;
-                if(u.x>v.x) std::swap(u,v);
-                float dx=v.x-u.x;
-                auto emit=[&](float a,float b,float lo,float hi,float lo2,float hi2){
-                    if(a<b) gaps::clip({a,b,{lo,hi},{lo2,hi2}},current,playerCount,
-                        [&](gaps::Band strip){tip->band(strip.x,strip.end,strip.l,strip.r);});
-                };
-                if(dx<=u.w) {
-                    emit(u.x,v.x,u.y,u.y+u.h,std::min(u.y,v.y),std::max(u.y,v.y)+u.h);
-                    emit(v.x,u.x+u.w,std::min(u.y,v.y),std::max(u.y,v.y)+u.h,
-                                      std::min(u.y,v.y),std::max(u.y,v.y)+u.h);
-                    emit(u.x+u.w,v.x+v.w,std::min(u.y,v.y),std::max(u.y,v.y)+u.h,v.y,v.y+v.h);
-                }
-            }
-        }
         CCPoint corners[] = {{r.x,r.y}, {r.x+r.w,r.y}, {r.x+r.w,r.y+r.h}, {r.x,r.y+r.h}};
         for (int i = 0; i < 4; ++i)
             front->drawSegment(corners[i], corners[(i+1)%4], .8f, {1.f,.04f,.04f,1.f});
@@ -502,11 +458,7 @@ void projFrame(GJBaseGameLayer* layer) {
     auto view = layer->m_objectLayer->getChildByID("projection"_spr);
     if (!view) view = buildView(layer);
     drawGaps(layer, view);
-    if(s.soloPlayback) {
-        if(layer->m_uiLayer)
-            if(auto hud=layer->m_uiLayer->getChildByID("proj-hud"_spr)) hud->removeFromParent();
-        return;
-    }
+    if(s.soloPlayback) return;
     if (!layer->m_uiLayer) return;
     auto hud = layer->m_uiLayer->getChildByID("proj-hud"_spr);
     if (!hud) {
@@ -598,7 +550,7 @@ void framegapsReplay() {
     if (busy() || !PlayLayer::get()) return;
     loadSolo(PlayLayer::get()->m_level);
     if(playSoloMap()) return;
-    if (s.gapSpans.empty()) return Notification::create("Choose Analyze gaps only or Analyze first", NotificationIcon::Info)->show();
+    if (s.gapSpans.empty()) return Notification::create("Choose Gaps only or Analyze first", NotificationIcon::Info)->show();
     s.wantProjection = true;
     togglePlayback();
     s.wantProjection = false;
