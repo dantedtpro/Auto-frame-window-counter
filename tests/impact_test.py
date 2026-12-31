@@ -4,12 +4,16 @@ import tempfile, subprocess
 hooks=Path("src/Hooks.cpp").read_text()
 start=hooks.index("    void destroyPlayer(PlayerObject*")
 hook=hooks[start:hooks.index("    // The normal end sequence",start)]
+guards=[line.split(';',1)[1].split(') afw::',1)[0] for line in hooks.splitlines()
+        if 'if(auto pl=PlayLayer::get();' in line and 'afw::learning' in line]
+assert len(guards)==2
 cpp=r'''
 #include "Skill.hpp"
 #include <cassert>
 struct GameObject{int m_objectID=8;};
 struct PlayerObject{bool m_isDead=false;};
-struct PlayLayer{
+struct GJBaseGameLayer{};
+struct PlayLayer:GJBaseGameLayer{
  PlayerObject p1,p2,*m_player1=&p1,*m_player2=&p2;
  GameObject* m_anticheatSpike=nullptr;
  struct {bool m_isDualMode=true;} m_gameState;
@@ -40,12 +44,16 @@ namespace afw {
  }
  void deathReport(bool died,skill::Impact hit){assert(died);logged=hit;count++;}
 }
+// Geode's modified base and PlayLayer are sibling types.
+struct BaseHook:GJBaseGameLayer {
+ bool check(PlayLayer* pl){return (''' + guards[0] + ''') && (''' + guards[1] + r''');}
+};
 struct Layer:PlayLayer{
 ''' +hook+r'''
 };
 int main(){
  using namespace afw;
- Layer l;GameObject o;
+ Layer l;GameObject o;BaseHook other;assert(!other.check(&l) && !other.check(nullptr));
  l.lethal=false;l.destroyPlayer(l.m_player1,&o);assert(count==0);
  o.m_objectID=8;l.lethal=true;l.destroyPlayer(l.m_player2,&o);
  assert(count==1 && logged.type==8 && logged.player==2 && logged.percent==20.5);

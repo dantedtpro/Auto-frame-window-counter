@@ -48,6 +48,7 @@ std::string learningStatus(){return "ok";}
 int s_tab=5;
 struct Pt{float x,y;};
 struct Menu:Popup {
+ void changed(){abort();} // Bands callback also present in the real popup.
  float CX=280;
  bool m_byDifficulty=false;
  int m_menu=0;

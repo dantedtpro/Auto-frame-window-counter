@@ -367,7 +367,7 @@ class MenuPopup : public Popup {
     std::shared_ptr<Task> m_task;
     skill::Forecast m_forecast;
     uint64_t m_epoch=0,m_generation=0;
-    bool changed() const {
+    bool trainProfileChanged() const {
         return m_epoch!=state().skillEpoch || m_generation!=profileGeneration();
     }
     std::shared_ptr<skill::Report> m_model;
@@ -384,7 +384,7 @@ class MenuPopup : public Popup {
         Popup::onExit();
     }
     void update(float) override {
-        if((m_task || m_model) && changed()) {
+        if((m_task || m_model) && trainProfileChanged()) {
             cancelModel();m_model.reset();m_probPage=0;later();return;
         }
         if(m_model)return;
@@ -481,7 +481,7 @@ class MenuPopup : public Popup {
         return fmt::format("{:.0f}%",100.*g.hits/skill::variants);
     }
     void train() {
-        if((m_model || m_task) && changed()){cancelModel();m_model.reset();m_probPage=0;}
+        if((m_model || m_task) && trainProfileChanged()){cancelModel();m_model.reset();m_probPage=0;}
         label(m_view==4?"Death Forecast":"Train Odds",{CX,232.f},.48f);
         label(learningStatus(),{CX,210.f},.28f,{185,220,245});
         if(state().results.empty() || state().temporary || inEditor()) {

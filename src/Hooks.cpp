@@ -25,7 +25,7 @@ static void markDeath() {
 class $modify(GJBaseGameLayer) {
     void update(float dt) {
         if(afw::nerfSandbox) return GJBaseGameLayer::update(dt);
-        if(auto pl=PlayLayer::get(); pl && pl==this) afw::learningIndex(pl);
+        if(auto pl=PlayLayer::get(); pl && static_cast<GJBaseGameLayer*>(pl)==this) afw::learningIndex(pl);
         auto& intro = afw::state().introLeft;
         if (intro > 0 && afw::activeLayer() == this) {
             intro -= afw::recording() ? 1.f / afw::videoFps() : dt; // en video cuenta por cuadro grabado
@@ -84,7 +84,7 @@ class $modify(GJBaseGameLayer) {
             else {
                 if(s.mode==afw::Mode::Analyze && s.full && !s.resetting && !s.dead && !s.completed &&
                    (s.phase==5 || s.alignReference) && s.macro.imported && !s.temporary)
-                    if(auto pl=PlayLayer::get();pl && pl==this) afw::learningTick(pl,s.tick-1);
+                    if(auto pl=PlayLayer::get();pl && static_cast<GJBaseGameLayer*>(pl)==this) afw::learningTick(pl,s.tick-1);
                 afw::projTick(this);
                 if (afw::busy() && !s.completed && !s.dead && !s.resetting) { afw::fastTick(); afw::inject(this); }
             }
