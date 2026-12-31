@@ -25,3 +25,5 @@ struct Habit {
 inline double aim(double early, double late) { return (late - early) / 2; }
 
 } // namespace afw
+
+#include "Skill.hpp"

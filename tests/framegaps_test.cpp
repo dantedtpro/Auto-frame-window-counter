@@ -2,6 +2,26 @@
 #include <cassert>
 using namespace afw::gaps;
 int main() {
+    // Exact coverage versus a non-memoized rasterizer. Force aliases,
+    // changed approach boxes, teleport edges, both lanes and outcomes.
+    {
+        DualMap fastMap,raw;
+        for(int pass=0;pass<12;++pass) for(int t=1;t<1300;++t) {
+            auto lane=pass%2;
+            Sample a{{float(t%140),float(pass%3),12,12},t-1,lane};
+            Sample b{{a.box.x+3,6,12,12},t,lane,t%27==0};
+            for(int r=0;r<2;++r) fastMap.sweep(a,b,pass%4<2);
+            raw.players[lane].sweep(a,b,pass%4<2);
+        }
+        auto x=fastMap.finish(),y=raw.finish();
+        assert(x.size()==y.size());
+        for(std::size_t i=0;i<x.size();++i)
+            assert(x[i].x==y[i].x && x[i].safe==y[i].safe && x[i].low==y[i].low && x[i].high==y[i].high);
+        Sample b{{40,12,7,12},1299,1};
+        fastMap.sweep({},b,true);fastMap.clear();
+        fastMap.sweep({},b,true);assert(fastMap.finish().size()==7);
+        fastMap.sweep({},b,true);assert(fastMap.finish().size()==7);
+    }
     Box players[] = {{1,1,3,3},{3,3,2,2}};
     float area = 0;
     outside({0,0,5,5},players,2,[&](Box b){ area += b.w*b.h; });

@@ -13,6 +13,13 @@ int main() {
     for(int i=0;i<37;++i) eta.map.add(.25);
     assert(eta.remaining(100,80,40)==250);
     assert(eta.remaining(0,0,20)==5);
+    AnalysisTime sparse;
+    sparse.edgeTrials=100;
+    for(int i=0;i<10;++i)sparse.press.add(2.);
+    assert(sparse.remaining(10,10,50)==50);
+    AnalysisTime maps;
+    for(int i=0;i<4;++i)maps.map.add(.5);
+    assert(maps.remaining(0,0,100)==50);
     std::vector<int> choices;
     int total = 0;
     for (int click=0; click<450; ++click) {

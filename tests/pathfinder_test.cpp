@@ -24,8 +24,18 @@ Events solve() {
     assert(false);return {};
 }
 int main(){
-    assert(!human({1,12}));
-    assert(!human({3,15,30}));
+    assert(!human({1,6}));
+    assert(!human({3,11,22}));
+    assert(human({1,12,23,34,48,62}));
+    Events rapid;
+    for(int i=0;i<11;++i){rapid.push_back(10+i*21+i%3);rapid.push_back(19+i*21+i%4);}
+    assert(!human(rapid));
+    assert(human(fitGuide(rapid)));
+    Planner repair;
+    repair.current=repair.guide={30,42,70,110,220,255};
+    repair.failed(125,false);
+    ++repair.trials;
+    assert(repair.next() && repair.current==Events({30,42,70,109,220,255}));
     assert(!human({5,20,45,60,85,100,125,140,165,180}));
     assert(human({1,18,45,69,88,110}));
     Flight f;
@@ -137,6 +147,40 @@ int main(){
     assert(joint.coupled(jointBase));
     assert(joint.current==Events({37,61,123,155}));
     assert(human(joint.current));
+    // A hold starts 300 ticks before the obstacle. Neither edge
+    // alone survives. Exercise the planner, not just its generator.
+    Planner distant;
+    distant.accept({});
+    distant.failed(520,true);
+    bool reached=false;
+    while(distant.trials<4096) {
+        if(!distant.next(32)) {if(distant.yielded)continue;break;}
+        ++distant.trials;
+        auto& e=distant.current;
+        if(e.size()==2 && std::abs(e[0]-220)<=2 && std::abs(e[1]-446)<=2) {reached=true;break;}
+        distant.failed(520,true);
+    }
+    std::cout<<"Long hold trials "<<distant.trials<<std::endl;
+    assert(reached);
+    for(int shift=-25;shift<26;++shift) {
+        Events lane;
+        for(int i=0;i<70;++i) {
+            lane.push_back(50+80*i+3*(i%3));lane.push_back(lane.back()+19+i%5);
+        }
+        assert(human(lane));
+        for(std::size_t j=0;j<lane.size();++j) {
+            auto e=lane;e[j]+=shift;
+            assert(human(e)==humanSuffix(e,j));
+        }
+    }
+    Planner group;
+    group.guide=group.current={60,80,120,142,222,246,380,401};
+    group.keepGuide(280);
+    int budget=32;
+    assert(group.retimeGroup(budget));
+    assert(group.current==Events({60,80,118,140,220,244,380,401}));
+    assert(group.retimeGroup(budget));
+    assert(group.current==Events({60,80,118,140,220,244,378,399}));
     Planner dual;
     dual.otherTrack({80,111});
     assert(dual.accept({60,84}) && !dual.accept({60,84}));
@@ -146,8 +190,8 @@ int main(){
     assert(!dual.accept({60,84}));
     assert(usablePrefix({40,64,120,152,155,173})==jointBase.edges);
     assert(balancedGuide({}).empty());
-    assert(balancedGuide({100,103})==Events({96,108}));
-    assert(balancedGuide({1,1,4,6})==Events({1,13,33,45}));
+    assert(balancedGuide({100,103})==Events({99,105}));
+    assert(balancedGuide({1,1,4,6})==Events({1,7,21,27}));
     assert(balancedGuide({100,140,200,230})==Events({100,140,200,230}));
     Events rhythm;
     for(int i=0;i<128;++i) {

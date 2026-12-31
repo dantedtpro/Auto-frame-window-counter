@@ -1,3 +1,5 @@
+#include "Learning.hpp"
+#include <limits>
 #include "Session.hpp"
 #include "Pathfinder.hpp"
 #include "ExactState.hpp"
@@ -20,6 +22,7 @@ struct Motion {
     float x=0,y=0;
     double vy=0;
     int flags=0;
+    double gravity=0,size=0,speed=0;
     bool operator==(Motion const&) const = default;
 };
 template<class P> Motion motion(P* p) {
@@ -27,7 +30,11 @@ template<class P> Motion motion(P* p) {
         (p->m_isRobot<<3) | (p->m_isSpider<<4) | (p->m_isBall<<5) |
         (p->m_isBird<<6) | (p->m_isUpsideDown<<7) | (dashing(p)<<8) |
         (p->m_isOnSlope<<9) | (p->m_isOnGround<<10);
-    return {p->getPositionX(),p->getPositionY(),double(p->m_yVelocity),flags};
+    Motion m{p->getPositionX(),p->getPositionY(),double(p->m_yVelocity),flags};
+    if constexpr(requires {double(p->m_gravity);})m.gravity=double(p->m_gravity);
+    if constexpr(requires {double(p->m_vehicleSize);})m.size=double(p->m_vehicleSize);
+    if constexpr(requires {double(p->m_playerSpeed);})m.speed=double(p->m_playerSpeed);
+    return m;
 }
 struct RouteFrame {
     int tick;
@@ -46,13 +53,13 @@ struct Anchor {
     bool dual=false;
     bool onApproach(Events const& e) const {
         if(prefix.size()>e.size() || (prefix.size()<e.size() && e[prefix.size()]<=tick)) return false;
-        for(std::size_t i=0;i<prefix.size();++i)
+        for(auto i=prefix.size();i-->0;)
             if(prefix[i]!=2*e[i]) return false;
         return true;
     }
     bool matches(std::vector<Input> const& queue) const {
         if(prefix.size()>queue.size() || (prefix.size()<queue.size() && queue[prefix.size()].time<=tick)) return false;
-        for(std::size_t i=0;i<prefix.size();++i)
+        for(auto i=prefix.size();i-->0;)
             if(prefix[i]!=2*int(queue[i].time)+int(!queue[i].p1)) return false;
         return true;
     }
@@ -67,13 +74,52 @@ struct Job {
     int segmentDeath=0,segmentThrough=0,segmentTransition=-1;
     bool segmentAir=false;
     int lastCollision=0, repetitions=0;
-    int pairTick=0;
+    int pairTick=0, jointCursor=0;
+    // A shared obstacle may require two independent inputs before
+    // either lane survives longer. Keep this scan separate from both
+    // single-lane beams, with a new origin at each improved frontier.
+    bool pairedAttempt=false;
+    bool pairedInput() {
+        if(pairTick<8 || planner.check || partner.check) return false;
+        int cells=std::min(39,(pairTick+1)/5);
+        for(int tries=0;tries<8 && jointCursor<cells*cells;++tries) {
+            int k=jointCursor++;
+            int stride=std::max(1,cells*3/8);
+            while(std::gcd(stride,cells)!=1) ++stride;
+            int a=((k%cells)*stride+5)%cells;
+            int row=k/cells;
+            int b=(a+(row%2?1:-1)*((row+1)/2))%cells;
+            if(b<0) b+=cells;
+            auto lane=[&](int who,int slot) {
+                int at=pairTick-3-slot*5;
+                auto const& base=pairBest[who];
+                auto end=std::upper_bound(base.begin(),base.end(),at-route::minEdge);
+                auto n=std::size_t(end-base.begin())&~std::size_t{1};
+                Events e(base.begin(),base.begin()+n);
+                e.push_back(at);e.push_back(at+14+(k+who*3)%11);
+                return e;
+            };
+            auto u=lane(0,a),v=lane(1,b);
+            if(!route::human(u) || !route::human(v)) continue;
+            if(second) std::swap(u,v);
+            planner.otherTrack(v);
+            if(!planner.accept(std::move(u))) {
+                planner.otherTrack(partner.current);
+                continue;
+            }
+            partner.current=std::move(v);
+            planner.edit=-1;
+            pairedAttempt=true;
+            return true;
+        }
+        return false;
+    }
     std::array<Events,2> pairBest;
     // A collision names the affected player, which may not be the
     // controller that caused it. Keep both timelines of the best approach.
     void rememberPair(int at) {
         if(at<=pairTick) return;
-        pairTick=at;
+        pairTick=at;jointCursor=0;
         pairBest[second]=planner.current;
         pairBest[!second]=partner.current;
         for(auto& lane:pairBest)
@@ -111,6 +157,8 @@ struct Job {
     }
     std::array<route::Flight,2> flight;
     std::vector<Events> seeds;
+    Events suggestion,origin;
+    int suggestedAt=0,trialAt=0;
     std::vector<Anchor> anchors;
     Clock::time_point start,verifyStart,timingStart;
     std::size_t timingSkipped=0;
@@ -144,6 +192,10 @@ struct Job {
         reason=why; lastProblem=at; problemP2=lostSecond; problemID=collisionID;
         ++failures;
     }
+    // A checkpoint finish is always replayed from spawn. Keep that
+    // independent trace across timing tests only for the identical queue.
+    bool qualifying=false,qualified=false,reusedProof=false;
+    Events proofP1,proofP2;
     int verify=0, finishTick=0, anchorTick=0, maxTick=0;
     bool flat=false, checkpoints=false, fromStart=false;
     float best=0,lastGainFraction=0;
@@ -173,10 +225,15 @@ Events seed(Run const& run,bool center,bool second=false) {
 }
 
 void launchRoute(PlayLayer* pl) {
+    learningReset();
     auto& s=state();
     auto& p=job.planner;
     ++p.trials;
     ++job.trials;
+    // The first supplied guide also starts at spawn. Its trace is usable
+    // only after native completion and exact equality after all probes.
+    if(job.trials==1 && !p.current.empty() && !job.verify && !job.tolerance.active())
+        job.qualifying=true;
     if(job.live.enabled) job.live.begin(job.trials);
     job.lastMotion=0;
     job.localBest=-1.f;
@@ -185,7 +242,7 @@ void launchRoute(PlayLayer* pl) {
     job.flat=job.lostSecond=false;
     job.collisionID=0;
     job.transition=-1;
-    if(job.verify==1) job.trace.clear();
+    if(job.qualifying || job.verify==1) job.trace.clear();
     job.compared=0; job.diverged=false; job.mismatchTick=0;
     job.flight[0]=job.flight[1]={};
     job.anchorTick=job.lastAnchor=0;
@@ -208,7 +265,7 @@ void launchRoute(PlayLayer* pl) {
     } else {
         // Trial prefixes have already been injected. Reuse their queue storage.
         // Full verification always rebuilds input metadata from tick zero.
-        if(job.verify || p.trials==1) s.queue.clear();
+        if(job.verify || job.qualifying || p.trials==1) s.queue.clear();
         auto common=std::min(s.queue.size(),p.current.size());
         for(std::size_t i=0;i<common;++i)
             if(s.queue[i].time!=p.current[i]) {common=i; break;}
@@ -228,16 +285,20 @@ void launchRoute(PlayLayer* pl) {
         p.rejected.clear();
         job.fromStart=true;
     }
-    if(job.verify || !job.checkpoints || job.fromStart) {
+    if(job.verify || job.qualifying || !job.checkpoints || job.fromStart) {
         job.fromStart=false;
         return restart();
     }
     // Checkpoints can accelerate exploration only. The two final runs never use them.
     // Branches may have different prefixes at the same tick.
     auto& anchors=job.anchors;
-    for(auto it=anchors.rbegin();it!=anchors.rend();++it) {
-        if(job.tolerance.active() && it->tick>=job.tolerance.base[job.tolerance.index]-2) continue;
-        if((p.check && it->tick>=p.horizon()) || !it->matches(s.queue)) continue;
+    int limit=job.tolerance.active()?job.tolerance.base[job.tolerance.index]-2:
+        (p.check?p.horizon():std::numeric_limits<int>::max());
+    auto end=std::lower_bound(anchors.begin(),anchors.end(),limit,
+        [](Anchor const& a,int t){return a.tick<t;});
+    while(end!=anchors.begin()) {
+        auto it=--end;
+        if(!it->matches(s.queue)) continue;
         // The search owns this reference. Never insert it into Practice.
         CheckpointObject* snapshot=it->checkpoint;
         s.loadedCheckpoint=nullptr;
@@ -275,6 +336,21 @@ void routeFailed(char const* status) {
 void nextRoute(PlayLayer* pl,bool other=false) {
     auto& p=job.planner;
     if(p.probe()) return launchRoute(pl);
+    // Give a learned continuation one physical trial. Keep the parent
+    // separate so a dead suggestion cannot displace the local search.
+    if(!job.suggestion.empty() && !job.independent) {
+        auto candidate=std::move(job.suggestion);
+        job.suggestion.clear();
+        if(job.suggestedAt>=p.furthest) {
+            job.origin.swap(p.current);
+            if(p.accept(std::move(candidate))) {
+                job.trialAt=job.suggestedAt;
+                p.edit=-1;
+                return launchRoute(pl);
+            }
+            job.origin.swap(p.current);
+        }
+    }
     int remainingSeeds=8;
     while(!job.seeds.empty()) {
         if(!remainingSeeds--) {
@@ -291,6 +367,18 @@ void nextRoute(PlayLayer* pl,bool other=false) {
         job.pending=other?Job::Pending::Other:Job::Pending::Search;
         return;
     }
+    // Do not declare exhaustion just because the local beam is empty.
+    // Cap generation per update and keep the very first retry independent
+    // of any saved snapshot. Every result still needs timing and replay.
+    bool firstPass=p.rescueAt!=p.jointAt;
+    if(p.rescan(32)) {
+        if(firstPass) job.fromStart=true;
+        return launchRoute(pl);
+    }
+    if(p.yielded) {
+        job.pending=other?Job::Pending::Other:Job::Pending::Search;
+        return;
+    }
     // In independent duals, exhausting one channel need not exhaust the
     // other. Preserve the event order and recheck both timing tracks.
     if(job.independent && !other) {
@@ -298,7 +386,7 @@ void nextRoute(PlayLayer* pl,bool other=false) {
         p.edit=-1;
         return nextRoute(pl,true);
     }
-    routeFailed("Search exhausted");
+    routeFailed("No verified route after extended search");
 }
 
 void checkTiming(PlayLayer* pl,bool rejected=false) {
@@ -329,6 +417,7 @@ void checkTiming(PlayLayer* pl,bool rejected=false) {
     p.current=std::move(t.base);
     t.base.clear();
     if(rejected || t.index<p.current.size()) {
+        job.qualified=false;
         if(!rejected) {
             job.lostSecond=job.second;
             job.problem("Timing overlaps an adjacent input",p.current[t.index]);
@@ -370,7 +459,11 @@ void checkTiming(PlayLayer* pl,bool rejected=false) {
     }
     job.select(false);
     job.verifyStart=Clock::now();
-    job.verify=1;
+    bool reuse=job.qualified && job.proofP1==p.current &&
+        (!job.independent || job.proofP2==job.partner.current);
+    job.qualified=false;
+    job.reusedProof=reuse;
+    job.verify=reuse?2:1;
     launchRoute(pl);
 }
 
@@ -409,6 +502,7 @@ void saveRoute(PlayLayer* pl) {
     }
     std::filesystem::rename(tmp,file,ec);
     if(ec) {std::filesystem::remove(tmp,ec); return stopBusy("Could not save macro");}
+    learningCommit(true);
     s.latestRoute=file;
     stopBusy("Verified path saved in Macros");
 }
@@ -418,6 +512,7 @@ route::Live const& routeView() {return job.live;}
 void clearRoute() {job=Job{};}
 
 void startRouteSearch(PlayLayer* pl) {
+    learningStart();
     clearRoute();
     job.start=job.lastGain=Clock::now();
     job.live.enabled=Mod::get()->getSettingValue<bool>("pathfinder-live");
@@ -436,10 +531,15 @@ void startRouteSearch(PlayLayer* pl) {
         auto add=[&](Events e) {
             if(!e.empty() && e!=job.seeds.back()) job.seeds.push_back(std::move(e));
         };
+        // A loaded analysis and a later recording can differ. Try both
+        // without ever splicing a P1 seed onto an unrelated P2 guide.
+        if(!job.independent && !s.analyzed.inputs.empty() && !s.last.inputs.empty() &&
+           s.last.inputs.size()<=20000) add(route::balancedGuide(seed(s.last,false)));
         add(route::fitGuide(raw));
         add(route::balancedGuide(raw));
         job.planner.guide=job.seeds.back();
         if(!s.analyzed.inputs.empty()) add(route::balancedGuide(seed(source,true)));
+        if(!job.independent) rankGuides(job.seeds);
     }
     nextRoute(pl);
 }
@@ -455,6 +555,12 @@ void routeCollision(bool second,int objectID) {
 }
 
 void sampleFlight(PlayLayer* pl,int tick) {
+    // Only the last 208 ticks can be queried at a new frontier. Keep
+    // one extra position for velocity. Record the final replay in full.
+    if(!state().dead && (job.verify==2 || (learningAvailable() && !job.verify &&
+       !job.tolerance.active() && !job.planner.check &&
+       (job.independent || tick>=job.planner.furthest-209))))
+        learningTick(pl,tick,!job.verify);
     auto a=pl->m_player1;
     if(!a || job.flat) return;
     bool dual=pl->m_gameState.m_isDualMode && pl->m_player2;
@@ -478,9 +584,9 @@ void sampleFlight(PlayLayer* pl,int tick) {
     }
     // Called immediately before each physics command and once at the end.
     // Grouping commands into different render updates must not invalidate a route.
-    if(job.verify && !job.diverged) {
+    if((job.verify || job.qualifying) && !job.diverged) {
         RouteFrame frame{tick,dual,motion(a),dual?motion(pl->m_player2):Motion{}};
-        if(job.verify==1) job.trace.push_back(frame);
+        if(job.qualifying || job.verify==1) job.trace.push_back(frame);
         else if(job.compared>=job.trace.size() || job.trace[job.compared]!=frame) {
             job.diverged=true;
             job.mismatchTick=tick;
@@ -546,7 +652,7 @@ void stepRoute() {
         s.dead=true;
         s.deathTick=s.tick;
     }
-    if(!job.verify || s.completed) sampleFlight(pl,s.tick);
+    if((!job.verify && !job.qualifying) || s.completed) sampleFlight(pl,s.tick);
     if(job.verify && s.tick>job.verifiedThrough[job.verify-1]) {
         job.verifiedThrough[job.verify-1]=s.tick;
         job.gained();
@@ -623,7 +729,7 @@ void stepRoute() {
             return checkTiming(pl);
         }
     }
-    if(!failed && !s.completed && !job.verify && p.check && p.finishProbe(s.tick)) {
+    if(!failed && !s.completed && !job.verify && !job.qualifying && p.check && p.finishProbe(s.tick)) {
         return nextRoute(pl);
     }
     if(!failed && !s.completed) {
@@ -639,7 +745,7 @@ void stepRoute() {
         bool explore=!job.verify && !t.active() && !p.check;
         if((!explore || s.tick>job.obstacle || s.tick+8<job.obstacle) &&
            (!t.active() || s.tick<t.base[t.index]-2) &&
-           !job.verify && !p.check && job.checkpoints && stable(a) &&
+           !job.verify && (!job.qualifying || job.trials==1) && !p.check && job.checkpoints && stable(a) &&
            (!dual || stable(pl->m_player2)) && s.next%2==0 &&
            (nearPress || beforeInput || s.tick>=job.lastAnchor+
             (p.trials>1 && !t.active() && s.tick>=p.parentTick-192?24:96)) &&
@@ -709,12 +815,23 @@ void stepRoute() {
     // before spending hundreds of timing trials or claiming it is automatic.
     if(!failed && s.completed && job.anchorTick && !job.verify) {
         job.fromStart=true;
+        job.qualifying=true;
+        job.verifyStart=Clock::now();
         return launchRoute(pl);
     }
+    if(job.qualifying) {
+        job.qualifying=false;
+        job.qualified=!failed && s.completed && !job.anchorTick && s.next==s.queue.size() &&
+            job.trace.size()==std::size_t(s.tick)+1 && !job.trace.empty() &&
+            job.trace.front().tick==0 && job.trace.back().tick==s.tick;
+        if(job.qualified)job.finishTick=s.tick;
+    }
+    if(!failed && s.completed) {job.trialAt=0;job.origin.clear();}
     if(!failed && s.completed && !s.next)
         return stopBusy("Level completed without inputs. No macro needed.");
     if(!failed && s.completed && s.next>0) {
         if(!job.verify) {
+            job.pairedAttempt=false;
             job.select(false);
             if(job.independent) {
                 auto count=std::size_t(std::count_if(s.queue.begin(),s.queue.begin()+s.next,[](auto const& e){return e.p1;}));
@@ -723,6 +840,10 @@ void stepRoute() {
                 job.partner.check=0;
                 t={};
             } else p.current.resize(s.next);
+            if(job.qualified) {
+                job.proofP1=p.current;
+                if(job.independent)job.proofP2=job.partner.current;
+            }
             p.check=0;
             job.patched=-1; t.begin(p.current);
             job.timingStart=Clock::now();
@@ -763,9 +884,31 @@ void stepRoute() {
     job.obstacle=std::max(at,job.obstacle);
     if(!job.independent && !job.anchorTick && s.dead && !p.check && !t.active() && at>0)
         p.rejectPrefix(p.current,at);
+    if(job.trialAt) {
+        bool advanced=at>job.trialAt;
+        job.trialAt=0;
+        if(!advanced) {
+            p.current.swap(job.origin);
+            job.origin.clear();
+            // Preserve the planner schedule. job.trials counts actual work.
+            --p.trials;
+            return nextRoute(pl);
+        }
+        job.origin.clear();
+    }
     if(job.independent && !p.check) {
+        if(job.pairedAttempt && at<=job.pairTick) {
+            p.current=job.pairBest[job.second];
+            job.partner.current=job.pairBest[!job.second];
+            p.otherTrack(job.partner.current);
+            p.edit=-1;
+            at=job.pairTick;
+        }
+        job.pairedAttempt=false;
         job.rememberPair(at);
         bool channel=job.channel(job.lostSecond,at);
+        if(job.repetitions>=12 && at==job.pairTick && job.repetitions%2==0 &&
+           job.pairedInput()) return launchRoute(pl);
         if(job.second!=channel) {
             job.select(channel);
             p.edit=-1;
@@ -785,6 +928,13 @@ void stepRoute() {
                 e.push_back(at-12);
                 job.seeds.push_back(std::move(e));
             }
+        }
+    }
+    if(!p.check && at>=p.furthest && job.seeds.size()<=1 && !job.pairedAttempt) {
+        auto dnaSeed=learnedSeed(p.current,at,job.second);
+        if(!dnaSeed.empty() && !p.blocked(dnaSeed)) {
+            if(job.independent)job.seeds.push_back(std::move(dnaSeed));
+            else {job.suggestion=std::move(dnaSeed);job.suggestedAt=at;}
         }
     }
     auto flight=[](auto player){return player->m_isShip || player->m_isDart || player->m_isSwing;};
@@ -871,9 +1021,13 @@ std::string routeStatus() {
     if(job.verify) {
         double done=job.verify-1+std::min(1.,double(state().tick)/std::max(1,job.maxTick));
         auto seconds=std::chrono::duration<double>(Clock::now()-job.verifyStart).count();
+        double measured=done-(job.reusedProof?1.:0.);
         return fmt::format("Verifying {} / 2   {}\n{}   -   F6 cancels",job.verify,clock,
-            done>0 && seconds>=.5?eta(seconds*(2.-done)/done):"Calculating");
+            measured>0 && seconds>=.5?eta(seconds*(2.-done)/measured):"Calculating");
     }
+    if(job.planner.rescanning) return fmt::format(
+        "Retrying approach at tick {}   {}\nTry {}   -   ETA unknown   -   F6 cancels",
+        job.planner.rescueAt,clock,job.trials);
     double remaining=job.trend.estimate(elapsed);
     if(job.best>job.trend.best+.0001 || job.best>=.99f) remaining=0.;
     auto label=job.recovering ? std::string("No progress - retrying from start") : job.stagnant()>=12. ?

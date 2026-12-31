@@ -58,6 +58,7 @@ struct Result {
     bool fine = false;        // medido con decimales
     int mode = 0;         // lo clickeaste en este intento
     bool sharedDual=false;
+    skill::Data personal;
     bool valid() const { return tag != "desync" && tag != "?" && tag != "skip"; }
     std::string classification() const {
         if (stale) return "Outdated";
@@ -109,6 +110,7 @@ struct State {
     std::optional<Input> nerfFocus;
     bool nerfMatched=false;
     Run analyzed, optimized;
+    uint64_t skillRevision=0,skillEpoch=1;
     std::filesystem::path latestRoute;
     opt::Search optimization;
     Run cur, last, macro;     // macro = copia que se reproduce
@@ -181,6 +183,22 @@ struct State {
     std::vector<gaps::Span> gapSpans;
     std::vector<gaps::Sample> gapTrial, gapTrail;
     bool framegaps = false, gapReferenceSafe = false;
+    // Separate transient map from the active historical report.
+    struct MapSlot {
+        std::vector<Slice> path;
+        std::vector<gaps::Span> spans;
+        uint64_t key=0,generation=0;
+        bool stale=false;
+    } solo, parked;
+    Run soloRun;
+    uint64_t soloSource=0,buildingSource=0;
+    bool mapOnly=false,soloPlayback=false,priorTemporary=false;
+    int priorEnd=0;
+    void swapMap(MapSlot& slot) {
+        proj.swap(slot.path);gapSpans.swap(slot.spans);
+        std::swap(gapKey,slot.key);std::swap(gapGeneration,slot.generation);
+        std::swap(mapsOutdated,slot.stale);
+    }
     bool projection = false, wantProjection = false;
     bool allowMusic = false;
     std::vector<float> refLift;
@@ -292,11 +310,13 @@ void projFrame(GJBaseGameLayer* layer);
 void projRemove(GJBaseGameLayer* layer);
 void clearRings(GJBaseGameLayer* layer);
 void framegapsReplay();
+void analyzeGaps();
+bool playSoloMap();
 void showProjectionCard(GJBaseGameLayer* layer);
 void restoreMacro();
 std::vector<Obj> snapshot(GJBaseGameLayer* layer);
 uint64_t levelHash(std::vector<Obj> const& list);
-void deathReport(bool died);
+void deathReport(bool died,skill::Impact impact={});
 std::vector<Click> clickList();
 void exportReport();
 void scanMacros(geode::Function<void(std::vector<FoundMacro>)> done);

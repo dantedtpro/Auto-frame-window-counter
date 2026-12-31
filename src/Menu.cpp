@@ -1,3 +1,6 @@
+#include "Forecast.hpp"
+#include <thread>
+#include "Learning.hpp"
 #include "Session.hpp"
 #include "DeepProfile.hpp"
 #include <Geode/ui/ColorPickPopup.hpp>
@@ -97,6 +100,7 @@ class MenuPopup : public Popup {
     }
 
     void rebuild() {
+        if(s_tab!=5){cancelModel();m_model.reset();m_view=0;m_probPage=0;}
         if (m_page) m_page->removeFromParent();
         m_page = CCNode::create();
         m_mainLayer->addChild(m_page, 2);
@@ -193,10 +197,11 @@ class MenuPopup : public Popup {
         nativeButton(m_menu,editor?"Bands":"Record video",381,65,94,25,[this]{
             if(inEditor()) {s_tab=6;later();} else run(recordVideo);
         },brown,.34f);
-        nativeButton(m_menu,editor?"Macros":"Quick check",204,33,139,24,[this]{
+        if(!editor) nativeButton(m_menu,"Gaps only",179,33,94,24,[this]{run(analyzeGaps);},blue,.32f);
+        nativeButton(m_menu,editor?"Macros":"Quick check",editor?204:280,33,editor?139:94,24,[this]{
             if(inEditor()) {s_tab=1;later();} else run(quickAnalysis);
         },brown,.32f);
-        nativeButton(m_menu,"Mod settings",356,33,139,24,[]{openSettingsPopup(Mod::get());},brown,.32f);
+        nativeButton(m_menu,"Mod settings",editor?356:381,33,editor?139:94,24,[]{openSettingsPopup(Mod::get());},brown,.32f);
     }
 
     void refreshMacros() {
@@ -353,41 +358,248 @@ class MenuPopup : public Popup {
         label("100%", {426.f, 45.f}, 0.3f);
     }
 
-    void train() {
-        struct Row { double chance; Result const* r; int n; };
-        std::vector<Row> rows;
-        double all = 1, sum = 0;
-        int samples = 0, n = 0;
-        for (auto const& r : state().results) {
-            ++n;
-            if (!r.valid()) continue;
-            sum += r.habit.sum;
-            samples += r.habit.n;
-            if (r.habit.n < 5) continue;
-            double p = std::max(1e-6, r.habit.chance(r.early, r.late));
-            all *= p;
-            rows.push_back({p, &r, n});
+    struct Task {
+        std::atomic<bool> cancel=false,done=false;
+        std::shared_ptr<skill::Report> result;
+        std::vector<std::size_t> order;
+        skill::Forecast forecast;
+    };
+    std::shared_ptr<Task> m_task;
+    skill::Forecast m_forecast;
+    uint64_t m_epoch=0,m_generation=0;
+    bool changed() const {
+        return m_epoch!=state().skillEpoch || m_generation!=profileGeneration();
+    }
+    std::shared_ptr<skill::Report> m_model;
+    std::vector<std::size_t> m_personal;
+    int m_view=0;
+    std::size_t m_probPage=0;
+    void cancelModel() {
+        if(m_task)m_task->cancel=true;
+        m_task.reset();
+        this->unscheduleUpdate();
+    }
+    void onExit() override {
+        cancelModel();
+        Popup::onExit();
+    }
+    void update(float) override {
+        if((m_task || m_model) && changed()) {
+            cancelModel();m_model.reset();m_probPage=0;later();return;
         }
-        if (rows.empty()) {
-            label("Play a few attempts after analyzing", {CX, 145.f}, 0.45f);
-            label("(each click needs at least 5 tries)", {CX, 120.f}, 0.35f, {245,235,215});
+        if(m_model)return;
+        if(!m_task) {
+            if(s_tab==5 && learningProfileReady()) {
+                this->unscheduleUpdate();
+                later();
+            }
             return;
         }
-        double bias = sum / samples;
-        label(fmt::format("You click {:.2f}f {} on average", std::abs(bias), bias > 0 ? "late" : "early"), {CX, 232.f}, 0.45f);
-        label(fmt::format("About {:.0f} attempts to pass {} tracked clicks", std::min(1.0 / all, 1e12), rows.size()),
-            {CX, 205.f}, 0.35f, {245,235,215});
-        label("Practice these first", {CX, 175.f}, 0.45f);
-        std::sort(rows.begin(), rows.end(), [](Row const& a, Row const& b) { return a.chance < b.chance; });
-        for (size_t i = 0; i < std::min<size_t>(rows.size(), 5); ++i) {
-            auto const& r = *rows[i].r;
-            double move = aim(r.early, r.late);
-            auto tip = std::abs(move) < 0.5 ? std::string("good reference")
-                : fmt::format("aim {:.1f}f {}", std::abs(move), move > 0 ? "later" : "earlier");
-            label(fmt::format("#{} ({:.0f}%): {:.0f}% hit rate, {}", rows[i].n,
-                state().end > 0 ? r.time * 100 / state().end : 0.0, rows[i].chance * 100, tip),
-                {CX, 145.f - i * 24.f}, 0.33f, tierColor(tierOf(r.window)));
+        if(!m_task->done.load())return;
+        m_forecast=std::move(m_task->forecast);
+        m_personal=std::move(m_task->order);
+        m_model=m_task->result;
+        m_task.reset();
+        if(!m_model) {
+            Notification::create("Could not estimate this analysis",NotificationIcon::Error)->show();
+            s_tab=0;
         }
+        later();
+    }
+    void startModel() {
+        auto const& s=state();
+        std::vector<skill::Edge> data;
+        m_personal.clear();m_epoch=s.skillEpoch;m_generation=profileGeneration();
+        bool full=!s.cutRun && s.analyzed.completed && s.analyzed.end>0 && !s.mapsOutdated;
+        auto end=std::max(1,s.analyzed.end>0?s.analyzed.end:s.end);
+        for(std::size_t i=0;i<s.results.size();++i) {
+            auto const& r=s.results[i];
+            if(r.tag=="skip" || (r.extra && !r.routeChanged && !r.holdChanged))continue;
+            if(!std::isfinite(r.time) || r.mode<0 || r.mode>7 || r.button<1 || r.button>3) {
+                full=false;continue;
+            }
+            double percent=std::clamp(r.time*100./end,0.,100.);
+            int section=0;while(section<4 && percent>=skill::bounds[section+1])++section;
+            data.push_back({r.time,(r.p1?0:3)+r.button-1,r.mode,section,r.down,
+                r.valid() && !r.stale && r.tag!="roto" && !s.mapsOutdated,r.personal,double(end),r.sharedDual});
+            m_personal.push_back(i);
+        }
+        // A report with missing flight releases cannot establish full-run odds.
+        for(auto const& e:s.analyzed.inputs) {
+            if(e.practiceSeam)continue;
+            if(!e.down && !e.hold && !e.fly && e.mode!=1 && e.mode!=4 && e.mode!=5 && e.mode!=7)continue;
+            auto it=std::lower_bound(s.results.begin(),s.results.end(),e.time,
+                [](auto const& r,double time){return r.time<time;});
+            bool found=false;
+            for(;it!=s.results.end() && it->time==e.time;++it)
+                if(it->button==e.button && it->p1==e.p1 && it->down==e.down) {
+                    found=e.down || (it->tag!="skip" && (!it->extra || it->routeChanged || it->holdChanged));
+                    break;
+                }
+            if(!found) {
+                full=false;
+                if(e.mode>=0 && e.mode<8 && e.button>=1 && e.button<=3) {
+                    int section=0;
+                    while(section<4 && e.time*100./end>=skill::bounds[section+1])++section;
+                    data.push_back({e.time,(e.p1?0:3)+e.button-1,e.mode,section,e.down,false,{}});
+                    m_personal.push_back(s.results.size());
+                }
+            }
+        }
+        m_task=std::make_shared<Task>();
+        m_task->order=std::move(m_personal);
+        std::thread([job=m_task,events=std::move(data),full,history=recentAttempts()]() mutable {
+            try {
+                // Missing inputs were appended. Restore chronological order
+                // for both the conditional model and the displayed indices.
+                auto byTime=[](auto& a,auto& b){return a.time<b.time;};
+                if(!std::is_sorted(events.begin(),events.end(),byTime)) {
+                    std::vector<std::size_t> ix;
+                    ix.reserve(events.size());
+                    for(std::size_t i=0;i<events.size();++i)ix.push_back(i);
+                    std::stable_sort(ix.begin(),ix.end(),[&](auto a,auto b){return byTime(events[a],events[b]);});
+                    auto ids=job->order;
+                    std::vector<skill::Edge> sorted;
+                    sorted.reserve(events.size());
+                    for(auto i:ix){job->order[sorted.size()]=ids[i];sorted.push_back(std::move(events[i]));}
+                    events.swap(sorted);
+                }
+                job->result=skill::simulate(events,full,job->cancel);
+                if(job->result)job->forecast=skill::forecast(events,history,job->cancel);
+            }
+            catch(...) {job->result.reset();}
+            job->done=true;
+        }).detach();
+        this->scheduleUpdate();
+    }
+    static std::string odds(skill::Group const& g) {
+        if(!g.total)return "No inputs";
+        if(!g.enough())return "Not enough data";
+        if(!g.hits)return "No simulated passes";
+        if(g.hits*100<skill::variants)return "<1%";
+        if(g.hits*100>99*skill::variants)return ">99%";
+        return fmt::format("{:.0f}%",100.*g.hits/skill::variants);
+    }
+    void train() {
+        if((m_model || m_task) && changed()){cancelModel();m_model.reset();m_probPage=0;}
+        label(m_view==4?"Death Forecast":"Train Odds",{CX,232.f},.48f);
+        label(learningStatus(),{CX,210.f},.28f,{185,220,245});
+        if(state().results.empty() || state().temporary || inEditor()) {
+            label("Open a saved analysis in play mode",{CX,140.f},.38f);
+            return;
+        }
+        if(state().mapsOutdated) {
+            label("Level changed. Run a new analysis.",{CX,140.f},.36f);
+            return;
+        }
+        if(!m_model && !m_task && !learningProfileReady()) {
+            label("Loading your attempts...",{CX,144.f},.39f);
+            this->scheduleUpdate();
+            return;
+        }
+        if(!m_model) {
+            if(!m_task)startModel();
+            label("Sampling timing patterns...",{CX,144.f},.39f);
+            button(m_menu,"Cancel",{CX,98.f},84.f,[this]{cancelModel();s_tab=0;later();});
+            return;
+        }
+        auto& r=*m_model;
+        char const* views[]={"Level","Sections","Modes","Inputs","Forecast"};
+        for(int i=0;i<5;++i)button(m_menu,views[i],{CX-136.f+68.f*i,184.f},64.f,
+            [this,i]{m_view=i;m_probPage=0;later();},m_view==i?"GJ_button_01.png":"GJ_button_04.png");
+        if(m_view==4)return showForecast();
+        if(std::none_of(state().results.begin(),state().results.end(),[](auto const& row){
+            return !row.stale && !row.personal.main.ok.empty();
+        })) {
+            label("Timing windows unavailable",{CX,134.f},.40f);
+            label("Re-analyze to measure input windows",{CX,104.f},.32f);
+            label("Old averages cannot recover missing death ticks",{CX,78.f},.27f);
+            return;
+        }
+        auto& all=r.all;
+        if(!m_view) {
+            bool known=r.complete && all.enough() && !m_forecast.unlinked;
+            label(known?"Level estimate   "+odds(all):"Level estimate unavailable",{CX,151.f},.41f);
+            std::string attempts=m_forecast.unlinked?"Some deaths lack a measured input":
+                "Need full coverage and paired attempts";
+            if(known) attempts=all.hits>=10?fmt::format("About {:.0f} attempts per clear",double(skill::variants)/all.hits):
+                "Too few simulated clears to estimate attempts";
+            label(attempts,{CX,127.f},.33f,{255,229,172});
+            label(fmt::format("{} / {} inputs with enough samples",all.ready,all.total),{CX,104.f},.32f);
+            label("8+ tries, 5+ timed, 4+ paired per step",{CX,81.f},.32f);
+            label("Include flight releases and a full analysis",{CX,60.f},.29f);
+            label(m_forecast.legacy?"Legacy data may lack death ticks or objects":"Your timings   /   2048 statistical runs",{CX,34.f},.28f,{185,220,245});
+            return;
+        }
+        char const* modes[]={"Cube","Ship","Ball","UFO","Wave","Robot","Spider","Swing"};
+        std::vector<std::size_t> rows;
+        if(m_view==1) for(int i=0;i<5;++i) rows.push_back(i);
+        if(m_view==2) for(int i=0;i<8;++i) {if(r.modes[i].total)rows.push_back(i);}
+        if(m_view==3) for(std::size_t i=0;i<r.clicks.size();++i)rows.push_back(i);
+        auto pages=std::max<std::size_t>(1,(rows.size()+4)/5);
+        m_probPage=std::min(m_probPage,pages-1);
+        label(m_view==1?"Macro time, not GD progress   /   pass estimate":"Pass   /   bias and spread in ticks",{CX,157.f},.29f,{185,220,245});
+        for(std::size_t k=0;k<5 && k+5*m_probPage<rows.size();++k) {
+            auto i=rows[k+5*m_probPage];
+            auto& g=m_view==1?r.sections[i]:m_view==2?r.modes[i]:r.clicks[i];
+            std::string title;
+            if(m_view==1)title=fmt::format("{}-{}%",skill::bounds[i],skill::bounds[i+1]);
+            else if(m_view==2)title=modes[i];
+            else {
+                auto n=m_personal[i];
+                if(n>=state().results.size())title="Unmeasured";
+                else {
+                    auto const& e=state().results[n];
+                    title=fmt::format("#{} {} {}",n+1,e.p1?"P1":"P2",e.down?"press":"up");
+                }
+            }
+            auto detail=odds(g);
+            if(m_view!=1 && g.enough()) {
+                // Habit::sigma has a modeling floor. Show observed spread here.
+                auto const& h=g.habit;
+                double sd=std::sqrt(std::max(0.,(h.sq-h.sum*h.mean())/(h.n-1)));
+                detail+=fmt::format("   {:+.2f}   SD {:.2f}",h.mean(),sd);
+            }
+            if(m_view==3 && !g.enough())detail+=fmt::format(" ({})",g.habit.n);
+            float y=136.f-k*20.f;
+            label(title,{131.f,y},.30f,{255,255,255},103.f,0.f);
+            label(detail,{428.f,y},.30f,{218,238,225},186.f,1.f);
+        }
+        if(pages>1) {
+            button(m_menu,"<",{181.f,30.f},28.f,[this]{if(m_probPage)--m_probPage;later();});
+            label(fmt::format("{} / {}",m_probPage+1,pages),{CX,30.f},.32f);
+            button(m_menu,">",{379.f,30.f},28.f,[this]{++m_probPage;later();});
+        } else label("8+ observations per input required",{CX,29.f},.28f);
+    }
+
+    void showForecast() {
+        auto& f=m_forecast;
+        auto count=f.spots.size();
+        auto pages=std::max<std::size_t>(1,(count+2)/3);
+        m_probPage=std::min(m_probPage,pages-1);
+        label(f.attempts<8?"Not enough data for risk estimates (8+ runs)":
+            fmt::format("Deaths per {} normal runs   /   recent input",f.attempts),{CX,158.f},.30f);
+        if(!count)label((f.legacy || !f.attempts)?"Older records lack usable death ticks":"No recorded impacts yet",{CX,110.f},.36f);
+        for(std::size_t i=0;i<3 && m_probPage*3+i<count;++i) {
+            auto& b=f.spots[m_probPage*3+i];auto& x=b.example;
+            auto title=x.slot>=0?fmt::format("P{}  #{}  type {}",x.player,x.slot+1,x.type):
+                fmt::format("Ticks {}-{}",240*(x.tick/240),240*(x.tick/240)+239);
+            if(x.percent>=0)title+=fmt::format("  ~{:.1f}% GD",x.percent);
+            auto rate=b.historical?fmt::format("{} old deaths",b.hits):
+                f.attempts<8 || b.hits<3?fmt::format("{} deaths / low data",b.hits):
+                fmt::format("{} / {}  ({:.0f}%)",b.hits,f.attempts,100.*b.hits/f.attempts);
+            float y=136.f-i*32.f;
+            label(title,{124.f,y},.30f,{255,229,172},196.f,0.f);
+            label(rate,{435.f,y},.29f,{230,245,255},110.f,1.f);
+            label(fmt::format("Timing {}   Missed {}   In window {}   Unknown {}",b.causes[0],b.causes[1],
+                b.causes[2],b.causes[3]),{CX,y-13.f},.26f,{201,221,235},307.f);
+        }
+        label("In window? Check the transition. Timing is a clue only.",{CX,43.f},.25f);
+        if(pages>1) {
+            button(m_menu,"<",{181.f,23.f},25.f,[this]{if(m_probPage)--m_probPage;later();});
+            label(fmt::format("{} / {}",m_probPage+1,pages),{CX,23.f},.28f);
+            button(m_menu,">",{379.f,23.f},25.f,[this]{++m_probPage;later();});
+        } else label(f.legacy?"Old ticks have no object. Missing ticks excluded.":"3+ deaths per obstacle for a rate",{CX,23.f},.26f);
     }
 
     // dificultad por modo de juego

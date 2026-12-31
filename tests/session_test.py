@@ -6,6 +6,7 @@ h=Path('src/Session.hpp').read_text()
 s=Path('src/Session.cpp').read_text()
 def cut(t,a,b):return t[t.index(a):t.index(b,t.index(a))]
 t='''#include <bits/stdc++.h>
+#include <format>
 #include "AnalysisPlan.hpp"
 #include "TrialCache.hpp"
 #include "Optimizer.hpp"
@@ -59,6 +60,7 @@ PlayLayer* activeLayer(){return PlayLayer::get();}
 void restart(){st.dead=st.completed=st.converged=false;st.tick=st.next=0;}
 '''+fast+'''
 namespace afw {
+void learningReset(){} void learningCommit(bool){}
 bool inEditor(){return false;}
 bool needReference(){return true;}
 void projEnd(bool){}
@@ -66,12 +68,17 @@ void checkStep(bool){}
 void repairStep(bool){}
 void stopBusy(const char*){abort();}
 void notify(std::string const&){}
-namespace fmt {template<class... T> std::string format(std::string msg,T...){return msg;}}
+namespace fmt {template<class... T> std::string format(std::string msg,T... args){return std::vformat(msg,std::make_format_args(args...));}}
 void finish(GJBaseGameLayer*){st.mode=Mode::Record;}
 '''+cut(s,'static void makeSearch(size_t index);','// arranca la busqueda')+cut(s,"static bool truncateAt(int tick)", "static void startRepair()")+cut(s,"static void observeReference(bool died)", "// Despues de cada update")+cut(s,'static bool startRoute()', 'static Run const& bestRun')+'''
 void stepBusy(GJBaseGameLayer* layer) {
  auto& s=state();
-'''+cut(s,'    if (s.mode != Mode::Analyze || !s.search) return;', 'static std::string fileKey(')+'''
+'''+cut(s,'    if (s.mode != Mode::Analyze || (!s.search && !s.mapOnly)) return;', 'static std::string fileKey(')+'''
+float progress();
+constexpr int routePhase=11;
+std::string routeStatus(){return "Route";}
+float routeProgress(){return 0;}
+'''+cut(s,'std::string overlayText()', '} // namespace afw')+'''
 }
 int main(int argc,char**){
  using namespace afw;
@@ -95,6 +102,7 @@ int main(int argc,char**){
  s.libraryRun=argc==3;
  fastSetting=s.libraryRun;
  if(s.libraryRun) s.profile="Max";
+ if(argc==4)s.profile="Deep";
  bool retried=false;
  for(int i=0;i<450;++i) {
   if(s.libraryRun) s.prior.push_back({100.+80*i,1,true,true,9,""});
@@ -104,7 +112,7 @@ int main(int argc,char**){
  s.macro.end=36300;
  fastClear(); assert(f.jumpOnly); f.checkpoints=true;
  assert(prepare());
- assert(s.search->mode==Precision::Max);
+ assert(s.search->mode==(argc==4?Precision::Deep:Precision::Max));
  s.phase=s.libraryRun?6:5;
  s.alignReference=s.libraryRun;
  launch();
@@ -187,6 +195,7 @@ int main(int argc,char**){
  }
  assert(((optimize && hits>1000 && local>0) || (!optimize && !hits && !local)) && shortened==450); std::cout<<"Simulated ticks "<<ticks<<" branch starts "<<local<<" reused outcomes "<<hits<<std::endl; puts("450 skip checks, hold and early press branches passed");
  printf("450 presses, %d note searches, %d extra taps, %d trials, all windows correct\\n", notes,paths,s.trials);
+ if(argc==4)return 0;
  s=State{};
  fastClear();
  s.mode=Mode::Analyze;
@@ -261,6 +270,34 @@ int main(int argc,char**){
  s.div=1;
  makeSearch(1);
  assert(s.search->lo==-1 && s.search->hi==1);
+ s=State{};s.started=std::chrono::steady_clock::now();s.mode=Mode::Analyze;
+ s.phase=5;s.full=true;
+ assert(overlayText().find("ETA calibrating")!=std::string::npos);
+ s.phase=0;s.macro.end=600;s.macro.inputs={{30.,1,true,true},{70.,1,true,false}};
+ assert(prepare());s.measured={0,1};s.pressPrefix={0,1,1};
+ for(int i=0;i<8;++i)s.eta.press.add(2.);
+ assert(overlayText().find("ETA 0m 04s")!=std::string::npos);
+ // Dedicated map pass, separate P1/P2 and no window search.
+ s=State{};s.mapOnly=s.probeBoth=s.full=true;s.mode=Mode::Analyze;
+ s.macro.inputs={{40.,1,true,true},{60.,1,false,true},{90.,1,true,false},{130.,1,false,false},{170.,1,true,true},{210.,1,true,false}};
+ s.macro.end=320;s.phase=5;s.index=s.macro.inputs.size();
+ s.results.push_back({9.,1,true,true,7,""});
+ fastClear();launch();
+ s.tick=320;stepBusy(nullptr);
+ int removed=0,passes=0;
+ while(s.mode==Mode::Analyze) {
+    assert(!s.search && s.phase==7 && ++passes<200);
+    assert(overlayText().find("ETA ")!=std::string::npos && progress()<1);
+    auto probe=s.probes.at(s.probeAt);
+    if(probe.omit){++removed;assert(s.queue.size()==4);}
+    assert(std::is_sorted(s.queue.begin(),s.queue.end(),[](auto& a,auto& b){return a.time<b.time;}));
+    s.tick=s.trialEnd;stepBusy(nullptr);
+ }
+ assert(removed==4 && passes>4 && s.results.size()==1 && s.results[0].window==7);
+ assert(!s.eta.edgeTrials && s.eta.map.samples==s.probes.size());
+ s.gapKey=41;s.gapGeneration=42;s.mapsOutdated=true;
+ s.swapMap(s.parked);assert(!s.gapKey && !s.gapGeneration && !s.mapsOutdated);
+ s.swapMap(s.parked);assert(s.gapKey==41 && s.mapsOutdated);
  // Deep uses the next press on this channel even when P2 presses
  // at the original tick. Test custom margins and short fixed horizons.
  s=State{};
@@ -321,6 +358,46 @@ int main(int argc,char**){
     s.tick=s.deathTick=death;s.dead=true;
     stepBusy(nullptr);
     assert((!s.counts.empty())==(death==180));
+ }
+ // A held input straddles the normal checkpoint position. Restore
+ // only from a released state and compare the full trace until divergence.
+ s=State{};s.mode=Mode::Analyze;s.profile="Deep";s.phase=2;
+ s.macro.end=500;s.macro.inputs={{110.,1,true,true},{198.,1,true,false},{200.,1,true,true},{222.,1,true,false}};
+ s.macro.inputs[1].hold=true;
+ s.follow=2;s.cands={-2};s.sampled=true;
+ fastClear();f.checkpoints=true;f.ref.resize(501);makeSearch(2);
+ int resumed=0;
+ for(int offset=0;offset<=12;++offset) {
+    s.search->offset=offset;launch();
+    resumed+=s.tick;
+    while(s.tick<208) {
+        ++s.tick;fastTick();
+        while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick)++s.next;
+        if(s.tick%4==0) fastStep();
+    }
+    assert(!s.retryRoute);
+ }
+ std::cout<<"Overlapping hold, prefix ticks avoided "<<resumed<<std::endl;
+ assert(resumed==1200);
+ // A death before a late shifted press eliminates only identical prefixes.
+ for(auto profile:{"Fast","Normal","Max","Deep"}) {
+    s=State{};s.mode=Mode::Analyze;s.profile=profile;s.phase=0;
+    s.macro.end=500;s.macro.inputs={{100.,1,true,true},{130.,1,true,false}};
+    fastClear();assert(prepare());s.div=4;makeSearch(0);
+    int runs=0;
+    while(!s.search->done) {
+        launch();double at=s.queue[0].time;
+        if(!s.cache.hit) {
+           ++runs;
+           s.dead=at<98. || at>=103.;s.deathTick=s.dead?(at<98.?110:102):-1;
+           s.tick=s.dead?104:s.trialEnd;
+           s.cache.remember({s.deathTick,s.tick,false});
+        }
+        assert(s.dead==(at<98. || at>=103.));
+        s.search->report(!s.dead);
+    }
+    std::cout<<profile<<" late edge, physical trials "<<runs<<" valid "<<s.search->count()<<std::endl;
+    if(s.profile=="Deep")assert(runs<70 && s.search->count()==20);
  }
  // A dense centre with a full reference and no possible new anchor
  // should not reset the level. Unconfirmed references must still run.
@@ -423,3 +500,4 @@ with tempfile.TemporaryDirectory() as d:
     subprocess.run([exe,'without-reuse'],check=True)
     subprocess.run([exe],check=True)
     subprocess.run([exe,"library","max"],check=True)
+    subprocess.run([exe,"test","deep","450"],check=True)

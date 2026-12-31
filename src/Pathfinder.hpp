@@ -13,7 +13,20 @@
 namespace afw::route {
 using Events=std::vector<int>; // alternating jump edges, in 240 Hz ticks
 using Clock=std::chrono::steady_clock;
-constexpr int minEdge=12, minPress=32;
+// The broad sweep still prefers longer holds. Allow short bursts under
+// rolling density limits rather than requiring identical peak and sustained CPS.
+constexpr int minEdge=6, minPress=20;
+constexpr int normalEdge=12, normalPress=32;
+inline int earliestEdge(Events const& e) {
+    auto n=e.size();
+    int t=n ? e.back()+minEdge : 1;
+    if(n%2==0) {
+        if(n>=2) t=std::max(t,e[n-2]+minPress);
+        if(n>=20) t=std::max(t,e[n-20]+240);
+        if(n>=32) t=std::max(t,e[n-32]+480);
+    }
+    return t;
+}
 
 // Observational only. No GD pointers, allocations or replay decisions.
 struct Live {
@@ -51,19 +64,22 @@ struct Live {
     }
 };
 
-inline bool human(Events const& e) {
+// A known valid prefix needs only its boundary checked again. Keep
+// enough history for cadence counters and test density against the full lane.
+inline bool humanSuffix(Events const& e,std::size_t common) {
     if(e.size()>20000) return false;
     // Reject a repeating two-click cycle with alternating intervals too.
-    for(std::size_t i=12;i<e.size();i+=2) {
+    for(std::size_t i=std::max<std::size_t>(12,common+common%2);i<e.size();i+=2) {
         bool loop=true;
         for(std::size_t j=i-7;j<=i;++j)
             if(std::abs((e[j]-e[j-1])-(e[j-4]-e[j-5]))>1) {loop=false; break;}
         if(loop) return false;
     }
     int repeated=0, cadence=0;
-    for(std::size_t i=0;i<e.size();++i) {
+    for(std::size_t i=common>10?common-10:0;i<e.size();++i) {
         if(e[i]<1 || (i && e[i]-e[i-1]<minEdge)) return false;
-        if(i>=2 && i%2==0 && e[i]-e[i-2]<minPress) return false;
+        if(i%2==0 && ((i>=2 && e[i]-e[i-2]<minPress) ||
+            (i>=20 && e[i]-e[i-20]<240) || (i>=32 && e[i]-e[i-32]<480))) return false;
         if(i>=4 && e[i]-e[i-2]==e[i-2]-e[i-4]) ++repeated;
         else repeated=0;
         if(i>=4 && i%2==0) {
@@ -74,6 +90,8 @@ inline bool human(Events const& e) {
     }
     return true;
 }
+
+inline bool human(Events const& e) {return humanSuffix(e,0);}
 
 // The constraints in human() are prefix-closed. A bad late spam burst
 // should not discard a long usable opening from the guide.
@@ -102,8 +120,7 @@ inline Events fitGuide(Events const& source) {
     for(int original:source) {
         auto n=fitted.size();
         if(n==20000 || original<=0 || original>100000000) break;
-        int first=n ? fitted.back()+minEdge : 1;
-        if(n>=2 && n%2==0) first=std::max(first,fitted[n-2]+minPress);
+        int first=earliestEdge(fitted);
         int target=std::max(first,original);
         auto start=n>12 ? (n-12)/2*2 : 0;
         tail.assign(fitted.begin()+start,fitted.end());
@@ -129,7 +146,11 @@ inline Events balancedGuide(Events const& raw) {
     Events latest=raw;
     for(auto i=raw.size();i-->0;) {
         if(i+1<raw.size()) latest[i]=std::min(latest[i],latest[i+1]-minEdge);
-        if(i%2==0 && i+2<raw.size()) latest[i]=std::min(latest[i],latest[i+2]-minPress);
+        if(i%2==0) {
+            if(i+2<raw.size()) latest[i]=std::min(latest[i],latest[i+2]-minPress);
+            if(i+20<raw.size()) latest[i]=std::min(latest[i],latest[i+20]-240);
+            if(i+32<raw.size()) latest[i]=std::min(latest[i],latest[i+32]-480);
+        }
     }
     int radius=std::max(0,1-latest.front());
     for(std::size_t i=0;i<raw.size();++i)
@@ -137,8 +158,7 @@ inline Events balancedGuide(Events const& raw) {
     Events e;
     e.reserve(raw.size());
     for(std::size_t i=0;i<raw.size();++i) {
-        int lo=i?e.back()+minEdge:1;
-        if(i>=2 && i%2==0) lo=std::max(lo,e[i-2]+minPress);
+        int lo=earliestEdge(e);
         e.push_back(std::clamp(raw[i],lo,latest[i]+radius));
     }
     return fitGuide(e);
@@ -387,12 +407,110 @@ struct Planner {
         return true;
     }
     static constexpr int side=39;
-    // Stratify both axes. Each pass pairs every press cell with a different
-    // release cell. All pairs are covered once in 39 passes, in bounded slices.
+    // Last-resort search. A constant death can depend on two separated
+    // jumps, neither of which improves the death tick on its own. Sweep
+    // the whole opening (or a rolling approach later) in five-tick cells.
+    int rescueAt=0,rescueStep=0;
+    bool rescanning=false;
+    bool rescan(int budget,bool opening=false) {
+        yielded=false;
+        if(jointAt<4) return false;
+        if(rescueAt!=jointAt) {
+            rescueAt=jointAt;rescueStep=0;
+        }
+        int start=std::max(3,rescueAt-239);
+        int cells=1+(rescueAt-1-start)/5;
+        int early=std::clamp((rescueAt-192-start+4)/5,0,cells);
+        int boundary=early*(cells+2);
+        int total=opening?boundary:cells*(cells+2);
+        if(rescueStep>=total) return false;
+        rescanning=!opening;
+        int stride=std::max(1,cells*3/8);
+        while(std::gcd(stride,cells)!=1) ++stride;
+        while(rescueStep<total && budget-->0) {
+            int k=rescueStep++;
+            bool prior=k<boundary;
+            int widthHere=prior?early:cells-early;
+            if(!prior) k-=boundary;
+            int pass=k/widthHere;
+            int i=(prior?0:early)+k%widthHere;
+            int first=start+5*i;
+            int second=pass>=2?start+5*((i+(pass-2)*stride)%cells):0;
+            if(second && second-first<minPress) continue;
+            auto cut=std::upper_bound(entrance.begin(),entrance.end(),first-minEdge);
+            auto keep=std::size_t(cut-entrance.begin()) & ~std::size_t{1};
+            if(keep && first-entrance[keep-2]<minPress) continue;
+            Events e(entrance.begin(),entrance.begin()+keep);
+            e.push_back(first);
+            if(pass!=0) e.push_back(first+std::min(14+(i%7),second?second-first-minEdge:22));
+            if(second) {
+                e.push_back(second);
+                e.push_back(second+12+(pass*7+i)%17);
+            }
+            if(!accept(std::move(e))) continue;
+            edit=int(keep);parentTick=rescueAt;parentDepth=0;parentCursor=80;
+            lastLead=0;
+            return true;
+        }
+        yielded=rescueStep<total;
+        return false;
+    }
+    // The usual search can miss a long hold where the entry happens
+    // well before the short release corridor. Extend only on plateaus.
+    int longCell=0;
+    bool longHold(int& budget) {
+        int slots=std::clamp((jointAt-194)/5,0,side);
+        while(longCell<slots*side && budget>0) {
+            --budget;
+            int k=longCell++, row=k/side;
+            int y=(k%side*17+5)%side;
+            int x=side+(row+y*11)%slots;
+            int at=jointAt-3-x*5,up=jointAt-3-y*5;
+            if(at<1 || up-at<minEdge) continue;
+            auto end=std::upper_bound(entrance.begin(),entrance.end(),at-minEdge);
+            auto keep=std::size_t(end-entrance.begin()) & ~std::size_t{1};
+            Events e(entrance.begin(),entrance.begin()+keep);
+            e.push_back(at);e.push_back(up);
+            if(!accept(std::move(e))) continue;
+            edit=int(keep);parentTick=jointAt;parentDepth=0;parentCursor=80;
+            return true;
+        }
+        return false;
+    }
+    int burstCell=0;
+    // Explore two short taps as one action when neither tap by itself
+    // clears the collision. Stagger both leads to avoid a cadence lock.
+    bool burst(int& budget) {
+        constexpr int gaps[]={23,28,20,31,25};
+        while(budget>0 && burstCell<125) {
+            int i=burstCell++;
+            --budget;
+            int second=jointAt-3-5*((i*11)%25);
+            int gap=gaps[(i/25+i%25)%5];
+            int first=second-gap;
+            if(first<1) continue;
+            auto end=std::upper_bound(entrance.begin(),entrance.end(),first-minEdge);
+            auto n=std::size_t(end-entrance.begin())&~std::size_t{1};
+            Events e(entrance.begin(),entrance.begin()+n);
+            e.push_back(first);e.push_back(first+8+(i%6));
+            e.push_back(second);e.push_back(second+10+(i*3)%11);
+            if(!accept(std::move(e))) continue;
+            edit=int(n);parentTick=jointAt;parentDepth=0;parentCursor=80;
+            return true;
+        }
+        return false;
+    }
+    // Every five-tick press cell is paired with each release cell once.
     bool jointSweep(int& budget) {
         while(cell<side*side && budget>0) {
             --budget;
-            int k=cell++, x=(k%side*17+5)%side, y=(x*11+k/side*16+3)%side;
+            // Sample across hold lengths and approach times. Visit the
+            // final half of the approach first, then the longer coasts.
+            int k=cell++, row=k/side, x=(k%side*17+5)%side;
+            int y=row<20 ? (row*7+x*3+1)%20 : 20+((row-20)*7+x*3+1)%19;
+            // After the first solved hold, vary the offsets across the
+            // whole range instead of repeatedly favouring late releases.
+            if(!entrance.empty()) y=(x*11+row*16+3)%side;
             int press=jointAt-3-x*5,release=jointAt-3-y*5;
             if(press<1 || release-press<minEdge) continue;
             auto end=std::upper_bound(entrance.begin(),entrance.end(),press-minEdge);
@@ -412,19 +530,71 @@ struct Planner {
         unsigned n=unsigned(roll++);
         int reach=std::min(1440,144+int(n/6)*48);
         int first=std::max(1,jointAt-48-int((n*73+13)%reach));
-        auto end=std::upper_bound(entrance.begin(),entrance.end(),first-minEdge);
+        auto end=std::upper_bound(entrance.begin(),entrance.end(),first-normalEdge);
         Events e(entrance.begin(),end);
         int changed=int(e.size());
         unsigned r=0x9e3779b9u*(n+1);
         for(int t=first;t<jointAt+48 && e.size()<20000;) {
-            if(e.size()>=2 && e.size()%2==0) t=std::max(t,e[e.size()-2]+minPress);
+            if(e.size()>=2 && e.size()%2==0) t=std::max(t,e[e.size()-2]+normalPress);
             e.push_back(t);
             r^=r<<13;r^=r>>17;r^=r<<5;
-            t+=minEdge+int(r%(n%3==0?61:25));
+            t+=normalEdge+int(r%(n%3==0?61:25));
         }
         if(changed>=int(e.size()) || !accept(std::move(e))) return false;
         edit=changed;parentTick=jointAt;parentDepth=0;parentCursor=80;
         return true;
+    }
+    // A guide can contain the right route after a bad landing. Keep its
+    // suffix intact while trying local single edges, holds and the entry
+    // to a transition. Do not replace this seed on an equal-depth failure.
+    Events repairBase;
+    int repairAt=0,repairCursor=0,lastRepair=-1,blockCursor=0;
+    // A mode transition or portal can shift the whole rhythm. Move a
+    // group together without deleting the remainder of the guide.
+    bool retimeGroup(int& budget) {
+        constexpr int shifts[]={-2,2,-4,4,-1,1,-8,8,-12,12,-6,6,-16,16};
+        auto until=std::upper_bound(repairBase.begin(),repairBase.end(),repairAt);
+        int count=int(until-repairBase.begin());
+        if(count<3) return false;
+        int end=std::min(int(repairBase.size()),count+(count%2));
+        while(budget>0 && blockCursor<14*6) {
+            --budget;
+            int k=blockCursor++, span=2+(k/2)%3;
+            int first=std::max(0,end-span*2);
+            first-=first%2;
+            auto e=repairBase;
+            int last=k%2?int(e.size()):end;
+            for(int j=first;j<last;++j) e[j]+=shifts[k/6];
+            if(!accept(std::move(e))) continue;
+            lastRepair=trials;edit=first;parentTick=repairAt;parentDepth=0;parentCursor=80;
+            return true;
+        }
+        return false;
+    }
+    void keepGuide(int at) {
+        if(guide.empty() || current.empty() || at<=repairAt || (current.back()<=at && current!=guide)) return;
+        repairAt=at;repairBase=current;repairCursor=blockCursor=0;
+    }
+    bool repair(int& budget) {
+        if(repairBase.empty() || lastRepair==trials) return false;
+        auto end=std::upper_bound(repairBase.begin(),repairBase.end(),repairAt);
+        int count=int(end-repairBase.begin());
+        constexpr int deltas[]={-1,1,-3,3,-2,2,-6,6,-10,10,-16,16};
+        while(budget>0 && repairCursor<12*9) {
+            int k=repairCursor++,which=k%9;
+            --budget;
+            int j=count-1-(which/3)*2;
+            if(which%3==1) --j;
+            if(which%3==2 && j>=0) j&=~1;
+            if(j<0 || repairAt-repairBase[j]>288) continue;
+            auto e=repairBase;
+            e[j]+=deltas[k/9];
+            if(which%3==2 && j+1<int(e.size())) e[j+1]+=deltas[k/9];
+            if(!accept(std::move(e))) continue;
+            lastRepair=trials;edit=j;parentTick=repairAt;parentDepth=0;parentCursor=80;
+            return true;
+        }
+        return false;
     }
     bool guided=false;
     // Spread flight and ground starts across different lead times.
@@ -442,10 +612,10 @@ struct Planner {
         int at=n.death-48-(k*43)%480;
         if(at<1) return false;
         auto e=n.edges;
-        while(!e.empty() && e.back()>at-minEdge) e.pop_back();
+        while(!e.empty() && e.back()>at-normalEdge) e.pop_back();
         edit=int(e.size());
         e.push_back(at);
-        if(edit%2==0) e.push_back(at+minEdge+(k*17)%52);
+        if(edit%2==0) e.push_back(at+normalEdge+(k*17)%52);
         parentTick=at;parentDepth=0;parentCursor=80;
         return accept(std::move(e));
     }
@@ -454,9 +624,9 @@ struct Planner {
     bool resume(Events e) {
         if(guide.empty() || e.empty()) return false;
         auto first=std::upper_bound(guide.begin(),guide.end(),parentTick);
-        while(first!=guide.end() && ( (*first-e.back()<minEdge) ||
+        while(first!=guide.end() && ( (*first-e.back()<normalEdge) ||
               (std::size_t(first-guide.begin())%2 != e.size()%2) ||
-              (e.size()>=2 && e.size()%2==0 && *first-e[e.size()-2]<minPress))) ++first;
+              (e.size()>=2 && e.size()%2==0 && *first-e[e.size()-2]<normalPress))) ++first;
         if(first==guide.end()) return false;
         auto count=std::size_t(guide.end()-first);
         if(e.size()+count>20000) return false;
@@ -490,7 +660,7 @@ struct Planner {
             if(lead<=0 || lead>span) continue;
             int at=n.death-lead;
             auto e=n.edges;
-            while(!e.empty() && e.back()>at-minEdge) e.pop_back();
+            while(!e.empty() && e.back()>at-normalEdge) e.pop_back();
             int j=int(e.size());
             e.push_back(at);
             if(j%2==0 && k<=cells) {
@@ -505,8 +675,15 @@ struct Planner {
         return false;
     }
     static constexpr int width=28;
+    // current can also hold a perturbed trial. Only trust the exact
+    // prefix of the last accepted, cadence-checked proposal.
+    Events checked;
     bool accept(Events e) {
-        if(blocked(e) || !human(e) || !visited.add(e,context)) return false;
+        if(blocked(e)) return false;
+        auto n=std::size_t(std::mismatch(e.begin(),e.end(),checked.begin(),checked.end()).first-e.begin());
+        if(!humanSuffix(e,n) || !visited.add(e,context)) return false;
+        checked.resize(n);
+        checked.insert(checked.end(),e.begin()+n,e.end());
         // Bound pathological memory use. Retain the active frontier on
         // rollover, including the candidate just accepted.
         if(visited.blocks.size()>300000 || visited.ends.size()>300000) {
@@ -522,7 +699,8 @@ struct Planner {
         while(!e.empty() && e.back()>=tick) e.pop_back();
         if(tick>jointAt) {
             if(tick>=jointAt+36 && (cell>0 || !patterns.empty())) savePattern(e);
-            jointAt=tick;entrance=e;cell=roll=pattern=0;
+            rescanning=false;
+            jointAt=tick;entrance=e;cell=roll=pattern=burstCell=longCell=0;
         }
         for(auto& n:beam) if(n.death==tick && n.edges==e) {
             n.margin=std::max(n.margin,safety);
@@ -573,7 +751,7 @@ struct Planner {
     bool corridor(Node const& n,int k) {
         int start=std::max(1,n.death-72-(k*37)%240);
         auto e=n.edges;
-        while(!e.empty() && e.back()>start-minEdge) e.pop_back();
+        while(!e.empty() && e.back()>start-normalEdge) e.pop_back();
         edit=int(e.size());
         for(int at=start,j=0;at<n.death+64;++j) {
             e.push_back(at);
@@ -610,8 +788,21 @@ struct Planner {
     bool next(int budget=1000000) {
         yielded=false;
         lastLead=0;
+        if(repairAt>=furthest && repairAt && (repairCursor<36 || trials%3==0)) {
+            if(repairCursor>=9 && trials%2==0 && lastRepair!=trials &&
+               retimeGroup(budget)) return true;
+            if(repair(budget)) return true;
+            if(budget<=0) {yielded=true;return false;}
+        }
+        // Explore early spawn inputs in parallel with the local sweep
+        // rather than leaving them until the ordinary frontier is empty.
+        if(jointAt>192 && jointAt<=240 && trials-lastGain>=48 && trials%4==2 &&
+           rescan(std::min(8,budget),true)) return true;
+        yielded=false;
         if(budget>0 && trials-lastGain>=1 && trials%3==1 && reusePattern()) return true;
         if(jointAt && trials-lastGain>=80 && lastWide!=trials) {
+            if(trials-lastGain>=512 && trials%7==0 && longHold(budget)) {lastWide=trials;return true;}
+            if(trials%8==1 && burst(budget)) {lastWide=trials;return true;}
             if(trials%13==0 && rollout()) {lastWide=trials;return true;}
             if(trials%4!=1 && jointSweep(budget)) {lastWide=trials;return true;}
             if(budget<=0) {yielded=true;return false;}
@@ -656,7 +847,7 @@ struct Planner {
                 int at=n.death-gap-6-(i%8)*7-(i/64)*2;
                 if(at<1) continue;
                 auto e=n.edges;
-                while(!e.empty() && e.back()>at-minEdge) e.pop_back();
+                while(!e.empty() && e.back()>at-normalEdge) e.pop_back();
                 if(e.size()%2) e.pop_back();
                 edit=int(e.size());
                 e.push_back(at);
@@ -683,18 +874,18 @@ struct Planner {
                 static constexpr int leads[]={24,48,72,96,144,208};
                 int at=it->transition-leads[(k-12)/2];
                 if(at<1) continue;
-                while(!e.empty() && e.back()>at-minEdge) e.pop_back();
+                while(!e.empty() && e.back()>at-normalEdge) e.pop_back();
                 edit=int(e.size());
                 e.push_back(at);
                 if(edit%2==0 && k%2==0)
-                    e.push_back(at+std::max(minEdge,it->transition-at-8));
+                    e.push_back(at+std::max(normalEdge,it->transition-at-8));
             } else if(k>=80) {
                 // Sweep all missing one-tick offsets. Replace the tail rather
                 // than stacking another correction on the same failed jump.
                 int lead=1+(((k-80)/2)*37)%192;
                 int at=parentTick-lead;
                 if(at<1) continue;
-                while(!e.empty() && e.back()>at-minEdge) e.pop_back();
+                while(!e.empty() && e.back()>at-normalEdge) e.pop_back();
                 edit=int(e.size());
                 e.push_back(at);
                 if(edit%2==0 && k%2==0) e.push_back(at+14+(lead*7)%23);
@@ -709,7 +900,7 @@ struct Planner {
                 int lead=(it->airborne?flight:ground)[(k/3)%16];
                 if(k>=48) lead=1+(k-48)*3;
                 int at=std::max(1,parentTick-lead);
-                while(!e.empty() && e.back()>at-minEdge) e.pop_back();
+                while(!e.empty() && e.back()>at-normalEdge) e.pop_back();
                 edit=int(e.size());
                 e.push_back(at);
                 if(edit%2==0 && k%3!=2)
@@ -727,13 +918,17 @@ struct Planner {
             if(!accept(std::move(e))) continue;
             return true;
         }
-        if(jointAt && trials>=80 && cell<side*side) {
+        if(jointAt && cell<side*side) {
             if(jointSweep(budget)) return true;
             yielded=cell<side*side;
+            if(yielded) return false;
         }
+        if(jointAt>=199 && longHold(budget)) return true;
+        yielded=budget<=0 && longCell<std::clamp((jointAt-194)/5,0,side)*side;
         return false;
     }
     void failed(int tick,bool air) {
+        keepGuide(tick);
         if(edit>=0 && tick>=parentTick+48 && lastLead>0 && lastLead<=192)
             learned[lastAir]=lastLead;
         if(edit<0 || tick<parentTick+36 || std::size_t(edit)>=current.size()) {

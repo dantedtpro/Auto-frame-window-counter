@@ -28,12 +28,12 @@ struct Fast {
     struct Branch {
         Ref<CheckpointObject> cp;
         tc::PlayerState state[2];
-        int tick = 0, boundary = 0;
+        int tick = 0, boundary = 0, capture = 0;
         std::vector<Snap> prefix;
-        bool replay = false;
+        bool replay = false, late = false;
         size_t input=SIZE_MAX,follow=SIZE_MAX,variant=SIZE_MAX;
         int div=0;
-    } branch, probe;
+    } branch, inner, probe;
     // Bounded look-ahead of snapshots for a loaded analysis. They are
     // captured anew, never loaded from disk, and require a full check.
     std::vector<Branch> planned;
@@ -55,14 +55,11 @@ struct Fast {
 
 
 // frame donde conviene guardar: antes del rango de prueba y sin botones apretados
-int wanted() {
-    auto& s = state();
-    auto const& in = s.macro.inputs;
-    int t = static_cast<int>(in[s.index].time) - f.cap - 9;
-    // The last edge of each control matters in a dual. Rewind again
-    // if backing up over a hold exposes another player's held button.
+// Last point at which all channels were released. Search backwards
+// over the unchanged prefix, including overlapping two-player holds.
+int releasedTarget(std::vector<Input> const& in,size_t stop,int t) {
     bool seen[2][4]{};
-    for(size_t i=s.index;i-->0;) {
+    for(size_t i=stop;i-->0;) {
         auto const& q=in[i];
         if(q.time>t || q.button<1 || q.button>3) continue;
         auto& found=seen[q.p1?0:1][q.button];
@@ -75,6 +72,12 @@ int wanted() {
         }
     }
     return t;
+}
+int wanted() {
+    auto& s = state();
+    auto const& in = s.macro.inputs;
+    int t=int(std::floor(in[s.index].time+double(s.search->lo)/s.div))-9;
+    return releasedTarget(in,s.index,t);
 }
 } // namespace
 
@@ -100,7 +103,9 @@ void fastTick() {
     if (!f.checking && (s.phase==0 || s.phase==2 || s.phase==7) &&
         (!f.rejoin || s.tick<=s.settle+2) &&
         !(s.phase==7 && f.probeReplay && f.probeMatched<8) &&
-        !(s.phase==2 && f.branch.cp && s.tick>f.branch.tick && s.tick<=f.branch.boundary)) {
+        !(s.phase==2 && f.branch.cp && s.tick>f.branch.tick && s.tick<=f.branch.boundary) &&
+        !(s.phase==2 && f.inner.cp && s.tick>f.inner.tick && s.tick<=f.inner.boundary &&
+          (f.inner.replay || f.inner.prefix.size()<std::size_t(f.inner.boundary-f.inner.tick)))) {
         f.same=0;
         return;
     }
@@ -121,7 +126,11 @@ void fastTick() {
     now.size[0]=a->m_vehicleSize; now.size[1]=b->m_vehicleSize;
     now.flags[0] = flags(a);
     if (now.dual) now.flags[1] = flags(b);
-    auto& branch = f.branch;
+    auto& branch = f.inner.replay?f.inner:f.branch;
+    if(s.phase==2 && f.inner.cp && !f.inner.replay && !f.branch.replay &&
+       s.tick>f.inner.tick && s.tick<=f.inner.boundary &&
+       f.inner.prefix.size()==std::size_t(s.tick-f.inner.tick-1))
+        f.inner.prefix.push_back(now);
     if (s.phase == 2 && branch.cp && s.tick > branch.tick && s.tick <= branch.boundary) {
         if (!branch.replay) branch.prefix.push_back(now);
         else {
@@ -165,7 +174,7 @@ void fastTick() {
 void fastStep() {
     auto& s = state();
     auto pl = PlayLayer::get();
-    if (s.phase == 2 && f.branch.replay && s.dead && s.deathTick <= f.branch.boundary)
+    if (s.phase == 2 && f.branch.replay && s.dead && s.deathTick <= (f.inner.replay?f.inner.boundary:f.branch.boundary))
         s.retryRoute = true;
     if(s.phase==7 && f.probeReplay && s.dead && s.deathTick<=f.probe.tick+8)
         s.retryRoute=true;
@@ -184,11 +193,13 @@ void fastStep() {
         for(auto& player:down) for(bool held:player) if(held) return false;
         return true;
     };
-    if(s.libraryRun && (s.phase==5 || s.alignReference || f.checking) &&
+    if(!s.mapOnly && !s.quick && (s.phase==5 || s.alignReference || f.checking) &&
        !f.bad && f.planned.size()<24) {
-        while(f.priorAt<s.prior.size()) {
-            auto const& r=s.prior[f.priorAt];
-            if(r.stale || !r.valid() || !r.down || !std::isfinite(r.time) || r.time<1 || r.time>1.e8) {
+        // Plan from the actual input timeline, including first analyses.
+        // A saved result can be sparse or use a different profile.
+        while(f.priorAt<s.macro.inputs.size()) {
+            auto const& r=s.macro.inputs[f.priorAt];
+            if(!r.down || !std::isfinite(r.time) || r.time<1 || r.time>1.e8) {
                 ++f.priorAt;
                 continue;
             }
@@ -222,8 +233,45 @@ void fastStep() {
         return;
     }
     auto& branch = f.branch;
+    // Keep the wide anchor for distant offsets. For the inner four
+    // ticks, capture a second released snapshot on the very same pass.
+    // Never build this trace from a checkpoint replay or an edited tail.
+    if(s.phase==2 && s.search && branch.cp && !branch.replay && !f.inner.cp &&
+       !s.repeatStart && s.search->mode!=Precision::Fast && s.tick>=branch.boundary) {
+        int boundary=int(std::floor(s.macro.inputs[s.follow].time))-4;
+        if(s.tick>=boundary-11 && s.tick<=boundary-8 && s.tick>=branch.tick+8 &&
+           s.search->offset>=-4*s.div && released()) {
+            if(auto cp=pl->createCheckpoint()) {
+                auto& inner=f.inner;
+                inner.cp=cp;inner.tick=s.tick;inner.boundary=boundary;
+                inner.prefix.clear();
+                inner.state[0]=tc::PlayerState::of(pl->m_player1);
+                inner.state[1]=tc::PlayerState::of(pl->m_player2);
+            }
+        }
+    }
+    // Promote only after reproducing the entire first checkpoint trace.
+    // All remaining positive offsets share the approach to nominal time.
+    if(s.phase==2 && branch.replay && !f.inner.replay && !branch.late && s.search &&
+       s.search->side==1 && s.search->offset>0 && s.tick>=branch.boundary &&
+       !s.repeatStart && (s.search->mode==Precision::Max || s.search->mode==Precision::Deep)) {
+        int nominal=int(std::floor(s.macro.inputs[s.follow].time));
+        if(s.tick>=nominal-11 && s.tick<=nominal-8 && released()) {
+            if(auto cp=pl->createCheckpoint()) {
+                branch.cp=cp;
+                branch.tick=s.tick;
+                branch.boundary=nominal;
+                branch.capture=nominal-8;
+                branch.prefix.clear();
+                branch.replay=false;
+                branch.late=true;
+                branch.state[0]=tc::PlayerState::of(pl->m_player1);
+                branch.state[1]=tc::PlayerState::of(pl->m_player2);
+            }
+        }
+    }
     if (s.phase == 2 && s.search && !branch.cp && !s.repeatStart &&
-        s.tick >= branch.boundary-11 && s.tick <= branch.boundary-8 && s.tick > f.cpTick+24) {
+        s.tick >= branch.capture-3 && s.tick <= branch.capture && s.tick > f.cpTick+8) {
         // Snapshot only with all buttons released. The trace to the first
         // possible changed input must be reproduced on every subsequent run.
         if(!released()) return;
@@ -235,7 +283,7 @@ void fastStep() {
     if (s.phase == 0 && !f.checking && !f.pending && s.search && s.search->offset == 0) {
         int t = f.target;
         if (t > f.cpTick + 24 && s.tick >= t &&
-            s.tick < static_cast<int>(s.macro.inputs[s.index].time)-f.cap && released()) {
+            s.tick < int(std::floor(s.macro.inputs[s.index].time+double(s.search->lo)/s.div)) && released()) {
             f.pending = pl->createCheckpoint();
             f.pendingTick = s.tick;
             f.pendingState[0] = tc::PlayerState::of(pl->m_player1);
@@ -281,18 +329,28 @@ void fastRestart() {
     f.pending = nullptr;
     f.same = 0;
     auto& branch = f.branch;
+    f.inner.replay=false;
     // The centred offset may come from the reference cache. Capture the
     // unchanged approach on the first physical trial, even in that case.
     if (s.phase!=2 || s.retryRoute || s.repeatStart || !s.search->offset ||
         branch.input!=s.index || branch.follow!=s.follow ||
         branch.variant!=s.counts.size() || branch.div!=s.div) {
+        f.inner.cp=nullptr;f.inner.prefix.clear();
+        branch.late=false;
         branch.input=s.phase==2?s.index:SIZE_MAX;
         branch.follow=s.follow; branch.variant=s.counts.size(); branch.div=s.div;
         branch.cp = nullptr;
         branch.prefix.clear();
         branch.replay = false;
-        if (s.phase == 2)
+        if (s.phase == 2) {
             branch.boundary = static_cast<int>(s.macro.inputs[s.follow].time + double(s.search->lo)/s.div);
+            branch.capture=branch.boundary-8;
+            auto end=std::upper_bound(s.queue.begin(),s.queue.end(),branch.capture,
+                [](int tick,Input const& e){return tick<e.time;});
+            int target=releasedTarget(s.queue,std::size_t(end-s.queue.begin()),branch.capture);
+            // Bound the trace we compare on every restore.
+            if(target>=branch.boundary-240) branch.capture=target;
+        }
     }
     if(s.retryRoute && s.phase==7) f.probe={};
     f.probeReplay=false;
@@ -312,7 +370,7 @@ void fastRestart() {
         s.cache.hit=true;
         return;
     }
-    if(s.libraryRun && s.phase==0 && !f.checking && f.checkpoints && s.search &&
+    if(!s.quick && s.phase==0 && !f.checking && f.checkpoints && s.search &&
        !s.search->offset && s.referenceThrough>=s.trialEnd && !f.planned.empty()) {
         std::erase_if(f.planned,[](auto const& snap){return snap.tick<f.target;});
         if(!f.planned.empty() && f.planned.front().tick<f.target+4 &&
@@ -339,14 +397,23 @@ void fastRestart() {
         (s.phase == 8 && tick < static_cast<int>(s.buffer.start)) ||
         (s.phase == 7 && tick < s.probes[s.probeAt].press));
     CheckpointObject* chosen = previous ? f.prev : f.cp;
-    if (s.phase == 2 && s.search->offset && branch.cp && int(branch.prefix.size()) != branch.boundary-branch.tick) branch.cp=nullptr;
+    if (s.phase == 2 && s.search->offset && branch.cp && int(branch.prefix.size()) != branch.boundary-branch.tick) {
+        branch.cp=nullptr;
+        branch.prefix.clear();
+        f.inner.cp=nullptr;f.inner.prefix.clear();
+        branch.replay=false;
+    }
     if (s.phase == 2 && !s.repeatStart && branch.cp && s.search->offset &&
         int(branch.prefix.size()) == branch.boundary - branch.tick && branch.prefix.size() >= 8) {
-        chosen = branch.cp;
-        branch.replay = true;
-        use = true;
-        tick = branch.tick;
-        snapshot = branch.state;
+        auto& inner=f.inner;
+        inner.replay=inner.cp && s.search->offset<0 && s.search->offset>=-4*s.div &&
+            inner.prefix.size()>=8 && int(inner.prefix.size())==inner.boundary-inner.tick;
+        auto& source=inner.replay?inner:branch;
+        chosen=source.cp;
+        branch.replay=true;
+        use=true;
+        tick=source.tick;
+        snapshot=source.state;
     }
     if(s.phase==7 && pl && f.checkpoints && f.probe.cp && f.probe.tick>tick &&
        f.probe.tick+8<=s.probes[s.probeAt].press) {
@@ -360,7 +427,7 @@ void fastRestart() {
     if(use && (s.phase==0 || s.phase==2) && s.search) {
         auto key=s.phase==2?s.follow:s.index;
         double at=s.macro.inputs[key].time+double(s.search->offset)/s.div;
-        if(tick>=int(std::floor(at))) use=false;
+        if(tick>=int(std::floor(std::min(at,s.macro.inputs[key].time)))) use=false;
         if(s.phase==2 && !branch.replay && tick>=int(std::floor(s.macro.inputs[s.index].time+
             double(s.cands[s.counts.size()])/s.div))) use=false;
     }
@@ -379,7 +446,7 @@ void fastRestart() {
            (pl->m_gameState.m_isDualMode && !snapshot[1].sameMode(pl->m_player2))) {
             if(f.checking) f.bad=true;
             if(f.probeReplay) f.probe={};
-            if(branch.replay) branch.cp=nullptr;
+            if(branch.replay){branch.cp=nullptr;f.inner.cp=nullptr;f.inner.replay=false;branch.prefix.clear();}
             branch.replay=f.probeReplay=false;
             return restart();
         }

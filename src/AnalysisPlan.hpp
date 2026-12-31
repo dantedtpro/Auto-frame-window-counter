@@ -14,13 +14,18 @@ struct AnalysisTime {
         void add(double t) {if(t>=0 && std::isfinite(t)){seconds+=t;++samples;}}
         double cost(std::size_t n) const {return n && samples ? seconds*n/samples : 0.;}
     } press,release,map;
+    std::size_t edgeTrials=0;
     int remaining(std::size_t presses,std::size_t releases,std::size_t probes) const {
         auto n=press.samples+release.samples;
         auto elapsed=press.seconds+release.seconds+map.seconds;
-        if(elapsed<5. || (n<8 && presses+releases) ||
-           (probes && map.samples<4) || (presses && !press.samples) ||
-           (releases && !release.samples)) return -1;
-        double left=press.cost(presses)+release.cost(releases)+map.cost(probes);
+        if(elapsed<1.5 || (presses+releases ? n<4 : map.samples<3)) return -1;
+        // An unobserved release may be minutes away. Use the pooled input
+        // rate for unseen input classes and a one-trial prior for open paths.
+        double mean=n?(press.seconds+release.seconds)/n:0.;
+        double left=(press.samples?press.cost(presses):mean*presses)
+                  +(release.samples?release.cost(releases):mean*releases)
+                  +(map.samples?map.cost(probes):(press.seconds+release.seconds)*probes/std::max(n,edgeTrials?edgeTrials:std::size_t{1}));
+
         if(!std::isfinite(left) || left>1.e9) return -1;
         return static_cast<int>(std::ceil(left));
     }
@@ -182,7 +187,9 @@ void markSeam(Inputs& inputs,Edge& edge,int at,std::size_t prefix) {
         break;
     }
 }
-struct Probe { int press, release, until; bool p1=true; int again=0; bool interrupt=false; };
+struct Probe { int press, release, until; bool p1=true; int again=0; bool interrupt=false;
+    std::size_t omit=0,other=0; // one-based indices of a pair of opposite edges
+};
 // Only insert a tap when the selected player's jump button is free. Vary the hold on longer gaps.
 template<class Inputs>
 std::vector<Probe> probes(Inputs const& inputs, int end,bool p1=true) {
@@ -228,6 +235,27 @@ std::vector<Probe> probes(Inputs const& inputs, int end,bool p1=true) {
     }
     gap(end);
     return out;
+}
+
+// Map-only probes explore omissions and joined holds without measuring
+// timing offsets, constructing a Search or producing a window result.
+template<class Inputs>
+void addMapBranches(std::vector<Probe>& out, Inputs const& inputs,int end,bool two) {
+    std::size_t last[2]{};
+    for(std::size_t i=0;i<inputs.size();++i) {
+        auto const& b=inputs[i];
+        if(b.button!=1 || (!two && !b.p1) || b.time>=end) continue;
+        auto& prev=last[b.p1?0:1];
+        if(prev) {
+            auto const& a=inputs[prev-1];
+            if(a.down!=b.down && a.time>=1 && b.time>=a.time) {
+                int start=int(a.time),stop=int(std::ceil(b.time));
+                out.push_back({start,stop,std::min(end,stop+144),b.p1,0,false,prev,i+1});
+            }
+        }
+        prev=i+1;
+    }
+    std::stable_sort(out.begin(),out.end(),[](auto const& a,auto const& b){return a.press<b.press;});
 }
 
 // Before sorting, a timing edit preserves the index of every input.

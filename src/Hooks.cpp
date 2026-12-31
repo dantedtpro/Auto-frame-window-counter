@@ -1,3 +1,4 @@
+#include "Learning.hpp"
 #include "Session.hpp"
 #include "DeepProfile.hpp"
 #include <Geode/modify/GJBaseGameLayer.hpp>
@@ -24,6 +25,7 @@ static void markDeath() {
 class $modify(GJBaseGameLayer) {
     void update(float dt) {
         if(afw::nerfSandbox) return GJBaseGameLayer::update(dt);
+        if(auto pl=PlayLayer::get(); pl && pl==this) afw::learningIndex(pl);
         auto& intro = afw::state().introLeft;
         if (intro > 0 && afw::activeLayer() == this) {
             intro -= afw::recording() ? 1.f / afw::videoFps() : dt; // en video cuenta por cuadro grabado
@@ -80,6 +82,9 @@ class $modify(GJBaseGameLayer) {
                 if(!s.resetting && !s.completed && !s.dead) afw::inject(this);
             }
             else {
+                if(s.mode==afw::Mode::Analyze && s.full && !s.resetting && !s.dead && !s.completed &&
+                   (s.phase==5 || s.alignReference) && s.macro.imported && !s.temporary)
+                    if(auto pl=PlayLayer::get();pl && pl==this) afw::learningTick(pl,s.tick-1);
                 afw::projTick(this);
                 if (afw::busy() && !s.completed && !s.dead && !s.resetting) { afw::fastTick(); afw::inject(this); }
             }
@@ -149,6 +154,7 @@ class $modify(PlayLayer) {
         auto& s = afw::state();
         s = afw::State{};
         if (!PlayLayer::init(level, dontCreateObjects)) return false;
+        afw::learningOpen(this);
         afw::loadResults(level);
         return true;
     }
@@ -186,10 +192,18 @@ class $modify(PlayLayer) {
             }
             return; // sin animacion ni stats
         }
+        // Read the live collision box before the engine changes the object.
+        // Commit only if the native call actually killed a player.
+        bool normal=!afw::nerfSandbox && !afw::busy() && !afw::state().dead &&
+            !afw::state().resetting && !m_isPracticeMode &&
+            (!object || object!=m_anticheatSpike);
+        auto impact=normal?afw::captureImpact(this,object,
+            player && player==m_player2?2:player && player==m_player1?1:0,getCurrentPercent()):afw::skill::Impact{};
         PlayLayer::destroyPlayer(player, object);
-        if (!afw::busy() && m_player1 && m_player1->m_isDead) {
+        if (!afw::busy() && ((m_player1 && m_player1->m_isDead) ||
+            (player && player==m_player2 && m_gameState.m_isDualMode && player->m_isDead))) {
             auto& s = afw::state();
-            if (!s.dead) afw::deathReport(true); // antes de cerrar el intento
+            if (!s.dead && normal) afw::deathReport(true,impact); // antes de cerrar el intento
             afw::closeAttempt(false);
             s.dead = true; // ignora clicks hasta reiniciar
         }
@@ -214,7 +228,7 @@ class $modify(PlayLayer) {
             if(!s.resetting && s.introLeft<=0 && !s.completed) { s.finishTick=s.tick;s.completed=true; }
             return;
         }
-        afw::deathReport(false); // solo suma a las estadisticas
+        if(!afw::state().dead && !afw::state().resetting && !afw::nerfSandbox) afw::deathReport(false);
         afw::closeAttempt(true);
         afw::state().dead = true;
         afw::save(m_level, afw::state().last);

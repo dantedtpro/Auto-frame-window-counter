@@ -27,7 +27,7 @@ inline std::uint64_t nameKey(std::string_view name) {
     for(unsigned char c:name) id=(id^c)*1099511628211ULL;
     return id;
 }
-struct Box { float x, y, w, h; };
+struct Box { float x, y, w, h; bool operator==(Box const&) const = default; };
 // Draw only the parts of a past hitbox outside the current player(s).
 template<class Emit>
 void outside(Box b, Box const* players, int count, Emit const& emit) {
@@ -42,7 +42,7 @@ void outside(Box b, Box const* players, int count, Emit const& emit) {
     if (u < b.y+b.h) outside({l,u,r-l,b.y+b.h-u},players+1,count-1,emit);
 }
 
-struct Sample { Box box; int tick, player; bool teleport=false; };
+struct Sample { Box box; int tick, player; bool teleport=false; bool operator==(Sample const&) const = default; };
 struct Range { float low, high; };
 struct Band { float x, end; Range l,r; };
 // Split a sloping strip at all four sides of a hitbox, retaining its slope.
@@ -225,11 +225,26 @@ struct Map {
 // layout of spans and preventing contours from stitching across players.
 struct DualMap {
     Map players[2];
-    void clear() {for(auto& map:players) map.columns.clear();}
+    // Map data only grows until clear/finish. An exact duplicate segment
+    // cannot add coverage. Index by tick, compare both endpoints (including
+    // teleport flags), and keep separate rings per outcome and player.
+    struct Segment { Sample before{},after{}; };
+    std::array<std::vector<Segment>,4> recent;
+    void clear() {
+        for(auto& lane:recent) lane.clear();
+        for(auto& map:players) map.columns.clear();
+    }
     void sweep(Sample prev,Sample now,bool survived) {
+        if(now.player<0 || now.player>1) return;
+        auto& lane=recent[2*now.player+int(survived)];
+        if(lane.empty()) lane.resize(512);
+        auto& segment=lane[std::size_t(now.tick)%lane.size()];
+        if(segment.after==now && segment.before==prev) return;
+        segment={prev,now};
         players[now.player].sweep(prev,now,survived);
     }
     std::vector<Span> finish() {
+        for(auto& lane:recent) lane.clear();
         auto out=players[0].finish();
         auto second=players[1].finish();
         out.reserve(out.size()+second.size());

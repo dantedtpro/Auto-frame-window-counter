@@ -1,5 +1,7 @@
+#include <cstdlib>
 #include <chrono>
 #include "Session.hpp"
+#include "History.hpp"
 #include <Geode/binding/GameObject.hpp>
 #include <Geode/binding/FMODAudioEngine.hpp>
 #include <cstring>
@@ -123,6 +125,14 @@ static bool archivePair(GJGameLevel* level,uint64_t generation) {
     return true;
 }
 
+// A standalone map belongs to the exact level revision and source timeline.
+// Keep the prefix separate from the analyses list and the current report.
+static std::string soloPrefix(GJGameLevel* level,uint64_t source) {
+    auto const& bytes=level->m_levelString;
+    return fmt::format("solo-{}-{}-{}-{}-",level->m_levelID.value(),
+        gaps::nameKey(std::string_view(bytes.data(),bytes.size())),int(level->m_twoPlayerMode),source);
+}
+
 // Keep the two legacy percentile slots for binary compatibility.
 void projBuild(GJGameLevel* level) {
     auto& s = state();
@@ -140,13 +150,16 @@ void projBuild(GJGameLevel* level) {
             t < s.refLift.size() ? s.refLift[t] : 0.f};
     }
     s.gapSpans = s.gapMap.finish();
+    if(s.mapOnly && s.gapSpans.empty()) return;
     ByteVector bytes(s.proj.size() * sizeof(State::Slice));
     std::memcpy(bytes.data(), s.proj.data(), bytes.size());
     // Bind the sidecar to both the exact projection bytes and the saved report.
-    auto base=projPath(level);
-    auto written=utils::file::writeBinary(utf(base),bytes).isOk();
     s.gapKey=gaps::identity(s.macro);
     s.gapGeneration=static_cast<uint64_t>(std::chrono::system_clock::now().time_since_epoch().count());
+    auto base=s.mapOnly?archiveMap(s.gapGeneration):projPath(level);
+    std::error_code ec;
+    if(s.mapOnly) std::filesystem::create_directories(base.parent_path(),ec);
+    bool written=!ec && utils::file::writeBinary(utf(base),bytes).isOk();
     auto keyStart=bytes.size();
     auto offset = keyStart+sizeof(s.gapKey)+sizeof(s.gapGeneration);
     bytes.resize(offset);
@@ -156,8 +169,15 @@ void projBuild(GJGameLevel* level) {
     if (!s.gapSpans.empty())
         std::memcpy(bytes.data() + offset, s.gapSpans.data(), bytes.size() - offset);
     if(!written || !utils::file::writeBinary(utf(base.replace_extension(".gaps")),bytes).isOk() ||
-       !archivePair(level,s.gapGeneration))
+       (!s.mapOnly && !archivePair(level,s.gapGeneration))) {
         Notification::create("Frame Gaps could not be archived",NotificationIcon::Error)->show();
+        return;
+    }
+    if(s.mapOnly) {
+        auto file=base.parent_path()/(soloPrefix(level,s.buildingSource)+std::to_string(s.gapGeneration)+".json");
+        if(!history::publish(file,runJson(s.macro).dump(matjson::NO_INDENTATION)))
+            Notification::create("Map available in this session only",NotificationIcon::Error)->show();
+    }
 }
 
 void projLoad(GJGameLevel* level,uint64_t generation) {
@@ -438,6 +458,7 @@ void projFrame(GJBaseGameLayer* layer) {
     auto view = layer->m_objectLayer->getChildByID("projection"_spr);
     if (!view) view = buildView(layer);
     drawGaps(layer, view);
+    if(s.soloPlayback) return;
     if (!layer->m_uiLayer) return;
     auto hud = layer->m_uiLayer->getChildByID("proj-hud"_spr);
     if (!hud) {
@@ -485,10 +506,51 @@ void projFrame(GJBaseGameLayer* layer) {
     }
 }
 
+static void loadSolo(GJGameLevel* level) {
+    auto& s=state();
+    if(s.last.inputs.empty() || s.mapOnly || s.soloPlayback) return;
+    auto source=gaps::identity(s.last);
+    if(s.soloSource==source && !s.solo.spans.empty()) return;
+    auto prefix=soloPrefix(level,source);
+    bool failed=false;
+    auto paths=history::files(archiveMap(0).parent_path(),failed);
+    std::map<uint64_t,std::filesystem::path> candidates;
+    for(auto const& path:paths) {
+        auto name=utf(path.stem());
+        if(!name.starts_with(prefix)) continue;
+        auto id=name.substr(prefix.size());
+        if(id.empty() || id.size()>20 || id.find_first_not_of("0123456789")!=std::string::npos) continue;
+        auto generation=std::strtoull(id.c_str(),nullptr,10);
+        if(generation>s.gapGeneration) candidates[generation]=path;
+    }
+    for(auto it=candidates.rbegin();it!=candidates.rend();++it) {
+        auto data=utils::file::readJson(utf(it->second));
+        if(!data) continue;
+        auto root=data.unwrap();
+        if(!root.isObject() || !root["inputs"].isArray()) continue;
+        auto run=parseRun(std::move(root));
+        if(run.inputs.empty() || run.end<=0) continue;
+        s.swapMap(s.parked);
+        projLoad(level,it->first);
+        bool valid=s.gapGeneration==it->first && s.gapKey==gaps::identity(run) && !s.gapSpans.empty();
+        if(valid) {
+            s.solo={};
+            s.swapMap(s.solo);
+            s.soloSource=source;
+            s.soloRun=std::move(run);
+        }
+        projClear();
+        s.swapMap(s.parked);
+        if(valid) break;
+    }
+}
+
 void framegapsReplay() {
     auto& s = state();
     if (busy() || !PlayLayer::get()) return;
-    if (s.gapSpans.empty()) return Notification::create("Run a full analysis for Frame Gaps", NotificationIcon::Info)->show();
+    loadSolo(PlayLayer::get()->m_level);
+    if(playSoloMap()) return;
+    if (s.gapSpans.empty()) return Notification::create("Choose Gaps only or Analyze first", NotificationIcon::Info)->show();
     s.wantProjection = true;
     togglePlayback();
     s.wantProjection = false;

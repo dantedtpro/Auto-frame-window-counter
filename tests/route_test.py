@@ -1,6 +1,6 @@
 """Exercise the route controller with mock GD callbacks, no game or DLL required."""
 from pathlib import Path
-import tempfile,subprocess
+import tempfile,subprocess,os
 h=Path("src/Session.hpp").read_text()
 source=Path("src/Route.cpp").read_text().split("namespace afw {",1)[1]
 codec=Path('src/Session.cpp').read_text()
@@ -16,10 +16,23 @@ decode=decode.replace('value("t",0)','value("t",0.)')
 cpp='''#include <bits/stdc++.h>
 #include <nlohmann/json.hpp>
 #include "Pathfinder.hpp"
+#include "RouteDNA.hpp"
 #include "Framegaps.hpp"
 namespace afw {
 '''+h[h.index("struct Input"):h.index("struct Result")]+'''
 struct Result {double time,early,late;bool p1,down,stale;std::string tag;bool valid()const{return true;}};
+struct PlayLayer;
+bool learningAvailable(){return false;} void learningStart(){} void learningReset(){} void learningCommit(bool){}
+void learningTick(PlayLayer*,int,bool){}
+void rankGuides(std::vector<std::vector<int>>&){}
+int learningCase=0;
+std::vector<int> learnedSeed(std::vector<int> const& base,int tick,bool second){
+    if(!learningCase || second || tick!=300)return {};
+    dna::Context c{71,80,144,4,0,100,900,123,0,false};
+    dna::Pattern p{c,{22,learningCase==1?87:65},true};
+    learningCase=0;
+    return dna::adapt(p,c,base);
+}
 struct CheckpointObject;
 struct State {
  CheckpointObject* loadedCheckpoint=nullptr;
@@ -134,6 +147,7 @@ int main(){
  int full=0;
  for(int i=0;result.empty() && i<5000;++i){
     if(continueRouteSearch())continue;
+    if(job.verify || job.qualifying)for(int j=0;j<4;++j)sampleFlight(pl,s.tick+j);
     s.tick+=4;
     while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick) ++s.next;
     if(s.tick==360){
@@ -141,7 +155,7 @@ int main(){
         for(auto e:s.queue) if(e.down && std::abs(e.time-330)<=6) ok=true;
         if(!ok){s.dead=true;s.deathTick=360;}
     }
-    if(s.tick>=500) {s.completed=true; if(job.verify){assert(!job.anchorTick); ++full;}}
+    if(s.tick>=500) {s.completed=true; if(job.verify || job.qualifying){assert(!job.anchorTick); ++full;}}
     stepRoute();
  }
  assert(!pl->checkpoints.stored && directLoads==0 && loaded>0);
@@ -305,12 +319,13 @@ int main(){
  while(result.empty() && steps<250000) {
     ++steps;
     if(continueRouteSearch())continue;
+    if(job.verify || job.qualifying)for(int j=0;j<4;++j)sampleFlight(pl,s.tick+j);
     s.tick+=4;
     while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick) ++s.next;
     if(s.tick>=36200) s.completed=true;
     stepRoute();
  }
- assert(written==previousWrites+1 && s.queue.size()==900 && resets-previousStarts==3603);
+ assert(written==previousWrites+1 && s.queue.size()==900 && resets-previousStarts==3602 && job.compared==36201);
  for(size_t i=0;i<s.queue.size();++i) assert(s.queue[i].time==s.last.inputs[i].time && s.queue[i].down==s.last.inputs[i].down);
  std::cout<<steps<<" updates, "<<resets-previousStarts<<" trials"<<std::endl;
  puts("Section timing reuse and alternate channel passed");
@@ -399,6 +414,7 @@ int main(){
     int count=0;
     while(result.empty() && ++count<350000){
         if(continueRouteSearch())continue;
+        if(job.verify || job.qualifying)for(int j=0;j<4;++j)sampleFlight(pl,s.tick+j);
         s.tick+=4;
         while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick)++s.next;
         if(s.tick==300 && (s.next<2 || std::abs(s.queue[0].time-goal)>2 ||
@@ -437,10 +453,140 @@ int main(){
  }
  std::cout<<"Eight paired gates "<<result<<" trials "<<job.trials<<" progress "<<job.frontier<<" updates "<<multi<<std::endl;
  assert(written==gateWrites+1 && job.verify==2);
+ // Two distinct taps less than 32 ticks apart, no guide.
+ result.clear();s.last={};s.analyzed={};
+ int oldWrites=written;
+ startRouteSearch(pl);
+ int frames=0;
+ while(result.empty() && ++frames<350000) {
+    if(continueRouteSearch())continue;
+    s.tick+=4;
+    while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick)++s.next;
+    if(s.tick==300 && (s.next<3 || std::abs(s.queue[0].time-214)>3 ||
+            std::abs(s.queue[2].time-237)>3)){
+        s.dead=true;s.deathTick=s.tick;
+    }
+    if(s.tick>=480) s.completed=true;
+    stepRoute();
+ }
+ std::cout<<"Rapid pair "<<result<<" trials "<<job.trials<<std::endl;
+ assert(written==oldWrites+1 && job.verify==2 && s.queue.size()>=3);
+ assert(std::abs(s.queue[0].time-214)<=1 && std::abs(s.queue[2].time-237)<=1);
+ // Reproduce the reported tick and type, not the unknown level geometry.
+ // A constant collision provides no lead until both presses are present.
+ for(int impossible:{0,1}) {
+    result.clear();s.last={};s.analyzed={};
+    int before=written;
+    startRouteSearch(pl);
+    bool recovered=false;
+    int count=0;
+    while(result.empty() && ++count<350000) {
+        if(continueRouteSearch()) continue;
+        recovered |= job.planner.rescueStep>0;
+        int prev=s.tick;
+        s.tick+=4;
+        while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick) ++s.next;
+        if(prev<221 && s.tick>=221) {
+            bool ok=s.next>=3 && std::abs(s.queue[0].time-13)<=3 &&
+                std::abs(s.queue[2].time-153)<=3;
+            if(impossible || !ok) {
+                s.tick=s.deathTick=221;s.dead=true;routeCollision(false,216);
+            }
+        }
+        if(s.tick>=400)s.completed=true;
+        stepRoute();
+    }
+    std::cout<<"Tick 221, P1/type 216: "<<job.trials<<" trials, saved "<<written-before<<std::endl;
+    assert(!result.empty() && recovered && written-before==1-impossible);
+    if(impossible)assert(job.problemID==216 && job.lastProblem==221 && !job.problemP2);
+    else assert(job.verify==2);
+ }
+
+ // Neither isolated edit improves the tick. The collision report names
+ // only P1. Both players must press in the same narrow interval.
+ result.clear();s.last={};s.analyzed={};
+ pl->l.m_twoPlayerMode=true;pl->m_gameState.m_isDualMode=true;
+ int beforePair=written;
+ startRouteSearch(pl);
+ for(int n=0;n<250000 && result.empty();++n){
+    if(continueRouteSearch())continue;
+    s.tick+=4;
+    while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick)++s.next;
+    if(s.tick==240){
+       bool ok[2]{};
+       for(auto const& e:s.queue) if(e.down && std::abs(e.time-122)<=3) ok[e.p1]=true;
+       if(!ok[0] || !ok[1]){routeCollision(false,8);s.dead=true;s.deathTick=240;}
+    }
+    if(s.tick>=440)s.completed=true;
+    stepRoute();
+ }
+ std::cout<<"Simultaneous dual "<<result<<" trials "<<job.trials<<std::endl;
+ assert(written==beforePair+1 && job.verify==2);
+ pl->l.m_twoPlayerMode=false;pl->m_gameState.m_isDualMode=false;
+
+ // Real proposal entry point. Reject a context match with a lethal release.
+ for(int learning:{0,1,2}) {
+    result.clear();s.last={};s.analyzed={};learningCase=learning;
+    int before=written;
+    auto benchStart=std::chrono::steady_clock::now();
+    startRouteSearch(pl);
+    for(int n=0;n<350000 && result.empty();++n) {
+        if(continueRouteSearch())continue;
+        if(job.verify || job.qualifying)for(int j=0;j<4;++j)sampleFlight(pl,s.tick+j);
+        s.tick+=4;
+        while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick)++s.next;
+        if(s.tick==300 && (s.next<2 || std::abs(s.queue[0].time-166)>2 ||
+              std::abs(s.queue[1].time-231)>2)){s.dead=true;s.deathTick=300;}
+        if(s.tick>=480)s.completed=true;
+        stepRoute();
+    }
+    assert(written==before+1 && job.verify==2 && s.queue[1].time==231);
+    assert(job.compared==481 && job.finishTick==480);
+    if(learning==1)assert(job.reusedProof && job.trials==12);
+    std::cout<<"DNA case "<<learning<<" verified in "<<job.trials<<" trials, "<<job.simulated<<" ticks, "
+        <<std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-benchStart).count()
+        <<" mock ms"<<std::endl;
+ }
+
+ if(std::filesystem::exists("timeline.txt")) {
+    // Synthetic timing gate only. No actual level geometry is present.
+    result.clear();s.last={};s.analyzed={};
+    std::ifstream file("timeline.txt");int atTime;
+ while(file>>atTime) s.last.inputs.push_back({double(atTime),1,true,s.last.inputs.size()%2==0});
+ assert(s.last.inputs.size()==488);
+ oldWrites=written;
+ startRouteSearch(pl);
+ frames=0;
+ while(result.empty() && ++frames<250000) {
+    if(continueRouteSearch())continue;
+    if(job.verify || job.trials==1)for(int j=0;j<4;++j)sampleFlight(pl,s.tick+j);
+    s.tick+=4;
+    while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick){
+       int i=s.next++;
+       if(i>=488 || std::abs(s.queue[i].time-s.last.inputs[i].time)>5 || s.queue[i].down!=s.last.inputs[i].down){s.dead=true;s.deathTick=s.tick;break;}
+    }
+    if(s.tick>=19400){
+       if(s.next==488) s.completed=true;
+       else {s.dead=true;s.deathTick=s.tick;}
+    }
+    stepRoute();
+ }
+ std::cout<<"GDR timeline mock "<<result<<" trials "<<job.trials<<" ticks "<<job.simulated<<" compared "<<job.compared<<" inputs "<<s.queue.size()<<std::endl;
+ assert(written==oldWrites+1 && job.verify==2 && s.queue.size()==488);
+
+    assert(job.compared==19401);
+ }
 
 }
 '''
 with tempfile.TemporaryDirectory() as d:
+    if source_file:=os.environ.get("AFWC_KOCMOC_GDR"):
+        import msgpack
+        run=msgpack.unpackb(Path(source_file).read_bytes())
+        inputs=run["inputs"]
+        assert len(inputs)==488 and run["framerate"]==240
+        assert all(e["btn"]==1 and not e["2p"] and e["down"]==(i%2==0) for i,e in enumerate(inputs))
+        (Path(d)/"timeline.txt").write_text(" ".join(str(e["frame"]+1) for e in inputs))
     path=Path(d)/"test.cpp"
     path.write_text(cpp)
     subprocess.run(["g++","-std=c++23","-D_GLIBCXX_ASSERTIONS","-Isrc",path,"-o",Path(d)/"test"],check=True)
