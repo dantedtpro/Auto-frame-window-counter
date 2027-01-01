@@ -184,7 +184,7 @@ class MenuPopup : public Popup {
         }
         nativeButton(m_menu,resume?"Continue":"Analyze",204,139,139,34,[this]{run(toggleAnalysis);},green,.53f);
         nativeButton(m_menu,"Replay",356,139,139,34,[this]{run(togglePlayback);},green,.53f);
-        nativeButton(m_menu,editor?"Update windows":"Frame Gaps",204,100,139,30,[this]{
+        nativeButton(m_menu,editor?"Update windows":"Play Frame Gaps",204,100,139,30,[this]{
             if(inEditor()) run(reanalyze); else run(framegapsReplay);
         },blue,.42f);
         nativeButton(m_menu,editor?"Undo repair":"Pathfinder",356,100,139,30,[this]{
@@ -197,7 +197,7 @@ class MenuPopup : public Popup {
         nativeButton(m_menu,editor?"Bands":"Record video",381,65,94,25,[this]{
             if(inEditor()) {s_tab=6;later();} else run(recordVideo);
         },brown,.34f);
-        if(!editor) nativeButton(m_menu,"Gaps only",179,33,94,24,[this]{run(analyzeGaps);},blue,.32f);
+        if(!editor) nativeButton(m_menu,"Analyze gaps only",179,33,94,24,[this]{run(analyzeGaps);},blue,.255f);
         nativeButton(m_menu,editor?"Macros":"Quick check",editor?204:280,33,editor?139:94,24,[this]{
             if(inEditor()) {s_tab=1;later();} else run(quickAnalysis);
         },brown,.32f);
@@ -448,6 +448,7 @@ class MenuPopup : public Popup {
         }
         m_task=std::make_shared<Task>();
         m_task->order=std::move(m_personal);
+        try {
         std::thread([job=m_task,events=std::move(data),full,history=recentAttempts()]() mutable {
             try {
                 // Missing inputs were appended. Restore chronological order
@@ -470,6 +471,10 @@ class MenuPopup : public Popup {
             catch(...) {job->result.reset();}
             job->done=true;
         }).detach();
+        } catch(...) {
+            // Use the same error path if the OS cannot start a worker.
+            m_task->done=true;
+        }
         this->scheduleUpdate();
     }
     static std::string odds(skill::Group const& g) {

@@ -24,7 +24,7 @@ static uint64_t runId(Run const& run) {
         h=(h^layer->m_level->m_twoPlayerMode)*1099511628211ull;
     }
     auto mod = Mod::get();
-    auto text = fmt::format("v1390|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", measureLimit(), state().profile.empty()?mod->getSettingValue<std::string>("precision"):state().profile,
+    auto text = fmt::format("v1490|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}", measureLimit(), state().profile.empty()?mod->getSettingValue<std::string>("precision"):state().profile,
         mod->getSettingValue<std::string>("subframe"), mod->getSettingValue<double>("cbf-up-to"),
         mod->getSettingValue<int64_t>("survive-frames"), mod->getSettingValue<int64_t>("margin-frames"),
         mod->getSettingValue<std::string>("release-mode"), mod->getSettingValue<bool>("until-next"),
@@ -40,7 +40,7 @@ static fs::path resumePath(GJGameLevel* level) {
 }
 
 static bool write(fs::path const& path, matjson::Value const& root) {
-    return utils::file::writeString(utf(path), root.dump(matjson::NO_INDENTATION)).isOk();
+    return history::replaceSlot(path,root.dump(matjson::NO_INDENTATION));
 }
 
 // se guarda al salir o cancelar un analisis a medias
@@ -69,8 +69,10 @@ void saveResume(GJGameLevel* level) {
     append(spans.data(),spans.size()*sizeof(gaps::Span));
     append(s.samples.data(),s.samples.size()*sizeof(gaps::Range));
     auto file=resumePath(level);
-    if(utils::file::writeBinary(utf(fs::path(file).replace_extension(".partial")),data).isOk())
-        write(file,root);
+    auto payload=std::string(reinterpret_cast<char const*>(data.data()),data.size());
+    root["partialKey"]=std::to_string(gaps::nameKey(payload));
+    if(!history::replaceSlot(fs::path(file).replace_extension(".partial"),payload) || !write(file,root))
+        Notification::create("Could not save analysis progress",NotificationIcon::Error)->show();
 }
 
 void clearResume(GJGameLevel* level) {
@@ -98,7 +100,8 @@ bool resumeAnalysis(GJGameLevel* level) {
     if(!partial) return false;
     auto const& data=partial.unwrap();
     uint64_t header[4]{};
-    if(data.size()<sizeof(header)) return false;
+    if(data.size()<sizeof(header) || root["partialKey"].asString().unwrapOr("")!=
+       std::to_string(gaps::nameKey(std::string_view(reinterpret_cast<char const*>(data.data()),data.size())))) return false;
     std::memcpy(header,data.data(),sizeof(header));
     if(header[0]!=s.runId || header[1]!=static_cast<uint64_t>(root["index"].asInt().unwrapOr(-1))) return false;
     size_t at=sizeof(header);
@@ -152,7 +155,7 @@ void storeAnalysis(GJGameLevel* level) {
     root["macro"] = runJson(s.macro);
     auto mode=s.profile.empty()?Mod::get()->getSettingValue<std::string>("precision"):s.profile;
     root["profile"]=mode;
-    root["modelVersion"]=1390;
+    root["modelVersion"]=1490;
     auto now=std::time(nullptr);
     char stamp[32]{};
     if(auto t=std::localtime(&now)) std::strftime(stamp,sizeof(stamp),"%Y-%m-%d %H-%M-%S",t);

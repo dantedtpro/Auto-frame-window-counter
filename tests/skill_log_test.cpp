@@ -20,5 +20,9 @@ int main(){
     Data d;d.observe({61,-2,false});d.observe({62,2,false});
     merge(d,values.at(k));
     assert(d.samples.size()==48 && d.samples.back().attempt==62 && d.samples.front().attempt==15);
+    assert(append(file,{{k,{66,0,false}}}));
+    assert(append(file,{{k,{64,0,false}}}));
+    auto ordered=readLog(file).at(k);
+    assert(ordered.size()==48 && ordered[46].attempt==64 && ordered.back().attempt==66);
     std::filesystem::remove(file);std::filesystem::remove(dir);
 }

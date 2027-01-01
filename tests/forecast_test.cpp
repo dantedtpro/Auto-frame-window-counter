@@ -25,6 +25,7 @@ int main() {
     assert(log.recent.size()==13 && log.legacy && observed.begin()->second.size()==13);
     assert(log.recent.front().slot==3 && log.recent.front().percent==31.25);
     std::vector<Edge> edges{{100,0,0,0,true,true,data}};
+    log.older[1]=142;log.older[12]=142;
     auto f=forecast(edges,log,cancel);
     assert(f.attempts==13 && f.spots.size()==4 && f.unlinked==1);
     auto& b=f.spots.front();

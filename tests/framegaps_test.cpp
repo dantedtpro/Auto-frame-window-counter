@@ -22,6 +22,25 @@ int main() {
         fastMap.sweep({},b,true);assert(fastMap.finish().size()==7);
         fastMap.sweep({},b,true);assert(fastMap.finish().size()==7);
     }
+    {
+        DualMap fast,raw;
+        Sample prior{};
+        for(int t=0;t<2300;++t) {
+            Sample now{{float(std::abs(t-1150))*.75f-256.5f,-2.75f,30,30},t,0,t==230};
+            fast.sweep(prior,now,true);
+            raw.players[0].sweep(prior,now,true);
+            prior=now;
+        }
+        auto a=fast.finish(),b=raw.finish();
+        auto byX=[](auto l,auto r){return l.x<r.x;};
+        std::sort(a.begin(),a.end(),byX);std::sort(b.begin(),b.end(),byX);
+        assert(a.size()==b.size());
+        for(size_t i=0;i<a.size();++i)
+            assert(a[i].x==b[i].x && a[i].low==b[i].low && a[i].high==b[i].high);
+        fast.restore({-1,-847.25f,1293.625f,3});
+        auto tall=fast.finish();
+        assert(tall.size()==1 && tall.front().low==-847.25f && tall.front().high==1293.625f && tall.front().safe==3);
+    }
     Box players[] = {{1,1,3,3},{3,3,2,2}};
     float area = 0;
     outside({0,0,5,5},players,2,[&](Box b){ area += b.w*b.h; });
@@ -93,6 +112,12 @@ int main() {
     assert(kinds[1]==3 && kinds[2]==3 && kinds[3]==3);
     assert(dual.finish().size()==9);
 
+    Sample pad{{3,10,22,22},40,0},bounce{{6,24,22,22},41,0};
+    assert(Map::continuous(pad,bounce));
+    bounce.teleport=true;
+    assert(!Map::continuous(pad,bounce));
+    bounce.teleport=false; bounce.player=1;
+    assert(!Map::continuous(pad,bounce));
     // Fast movement of a small hitbox must fill the swept corridor,
     // except when a portal explicitly breaks continuity.
     Sample small{{0,0,2,2},30,0}, fast{{7,7,2,2},31,0};

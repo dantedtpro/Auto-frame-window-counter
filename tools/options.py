@@ -9,7 +9,7 @@ SECTIONS=[
 ("Window search",[
  S("precision","Search accuracy","How each window is searched. Fast jumps to the edges and assumes the window has no gaps. Normal checks every step outward from your click. Max stops after three misses. Deep scans the full range, including disconnected windows. Selecting Deep sets a 16-frame limit, quarter ticks up to 4 frames, flight releases and a 4-tick margin. It disables early rejoin. Manual edits last until you select Deep again.","Normal",["Fast","Normal","Max","Deep"]),
  I("max-window","Max window (frames)",12,1,60,1,"Deep always uses this search limit. Other profiles use the highest band limit unless the last band is open. Bands control which results are displayed."),
- S("release-mode","Measure releases","Which releases get a window. Ship, wave, robot is where letting go matters.","Ship, wave, robot, swing",["Off","Ship, wave, robot, swing","All"]),
+ S("release-mode","Measure releases","Choose which button releases to measure. All includes every mode. Press windows are measured separately.","Ship, wave, robot, swing",["Off","Ship, wave, robot, swing","All"]),
  S("subframe","CBF decimals","Measures windows in fractions of a frame by splitting the physics step, like Click Between Frames. 1/8 means steps of 0.125 frames. Finer steps take longer. Experimental.","Off",["Off","1/2","1/4","1/8","1/16"]),
  F("cbf-up-to","CBF decimals up to (frames)",2,1,20,1,"With CBF decimals on, only windows of this size or smaller are measured again in fractions. Bigger windows stay in whole frames, which is much faster."),
  F("perfect","Frame perfect limit (f)",1.0,0.0625,4,0.25,"Windows up to this size count as frame perfects.")]),
@@ -28,7 +28,7 @@ SECTIONS=[
  B("checkpoints","Verified checkpoints",True,"Play mode only. Starts each attempt from a checkpoint just before the click, checking that it repeats exactly. Far faster on long levels."),
  B("rejoin","Skip repeated gameplay",True,"Stops a trial after 12 consecutive physics ticks match the reference positions, vertical speeds and gravity after the changed input. Much faster."),
  B("reuse-previous","Reuse previous analysis",True,"Test previously measured edges first. Interior timings still require individual checks."),
- B("pathfinder-extreme","Pathfinder: extreme levels",False,"Check timing at -1 and +1 tick instead of both 1 and 2 ticks. Allow longer searches without progress. Two matching full runs are still required."),
+ B("pathfinder-extreme","Pathfinder: extreme levels",False,"Use a finer press and release search. Require a one-tick margin on both sides instead of two. Stop after 300 seconds without progress. Two matching full runs are still required."),
  B("pathfinder-live","Pathfinder Live",True,"Watch current and failed paths, player tracks and the last collision during search. Overrides Hide level for Pathfinder only."),
  B("hide-level","Hide level while analyzing",True,"Stops drawing the level during analysis, which makes it faster."),
  I("speed-ms","Analysis budget (ms)",150,5,500,25,"Time to simulate trials before refreshing the screen. A larger value can speed up analysis but delays screen updates and cancellation. Accuracy stays the same."),
@@ -55,12 +55,12 @@ SECTIONS=[
  B("show-precision","Level precision",True,"Precision at the bottom left, with the share reached so far."),
  S("precision-shows","Bottom number","Level shows the precision of the whole level. Running shows the precision of the clicks passed so far.","Level",["Level","Running"])]),
 ("Replay and sound",[
- B("auto-replay","Replay when finished",True,"When an analysis ends in play mode, the run is replayed right away with its frame windows."),
+ B("auto-replay","Replay when finished",True,"Play the result immediately. Analyze gaps only plays the map without window bands or window sounds."),
  B("projections-in-replay","Frame Gaps in replay",True,"Show the matching map when a replay finishes or is stopped. Press Replay again to close the map."),
  B("projection-background","Dim map background",False,"Lightly dim the background behind Frame Gaps. Level decoration stays visible."),
  B("markers","Replay and editor rings",True,"Show window numbers at the click positions during replays and in the editor with Windows on. Hidden during normal attempts and Frame Gaps."),
  B("rings-after-pass","Reveal rings on click",True,"On reveals each ring when the replay reaches that click. Off shows all rings from the start."),
- B("window-sound","Window sound",True,"Plays a sound when each frame window appears. Each size has its own sound."),
+ B("window-sound","Window sound",True,"Plays a sound when each frame window appears. Each size has its own sound. Always silent in Analyze gaps only."),
  F("sound-volume","Sound volume",1.0,0,2,0.1,"Volume of the window sounds.")]),
 ("Intro screen",[
  B("intro","Intro screen",True,"Title card before a replay and at the start of a video."),
@@ -85,12 +85,12 @@ SECTIONS=[
  I("target-hours","Precision: hours",24,1,1000,1,"Expected time to beat the level used by the precision formula."),
  F("nerve","Precision: nerves",0,0,1,0.001,"Nerve constant of the formula. 0 turns it off."),
  F("fatigue","Precision: fatigue",0,0,1,0.001,"Fatigue constant of the formula. 0 turns it off.")])]
-KEYS=[("key-analyze","Analyze / cancel","F6","gameplay","Starts or cancels the analysis."),
+KEYS=[("key-analyze","Analyze / cancel","F6","gameplay","Starts window analysis or cancels the active analysis or Pathfinder search."),
  ("key-play","Replay / stop","F7","gameplay","Replays the analyzed run."),
  ("key-recalc","Recalculate outdated","F9","editor","Measures again the clicks affected by your edits."),
  ("key-video","Record video / cancel","F10","gameplay","Records the replay to MP4. Needs ffmpeg.exe.")]
 m=json.load(open('mod.json'))
-m['version']='v1.47.0'
+m['version']='v1.49.0'
 m['description']="Measures frame windows by replaying your run or a macro. For practice and analysis only."
 st={}
 for n,(sec,opts) in enumerate(SECTIONS):

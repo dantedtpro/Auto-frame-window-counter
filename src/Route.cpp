@@ -70,6 +70,7 @@ struct Job {
     bool independent=false, second=false, lostSecond=false;
     int transition=-1;
     int obstacle=0;
+    std::set<int> obstacles;
     std::array<int,2> ground{}, triedGround{};
     int segmentDeath=0,segmentThrough=0,segmentTransition=-1;
     bool segmentAir=false;
@@ -158,6 +159,8 @@ struct Job {
     std::array<route::Flight,2> flight;
     std::vector<Events> seeds;
     Events suggestion,origin;
+    Events pressFallback;
+    int flatTick=-1;
     int suggestedAt=0,trialAt=0;
     std::vector<Anchor> anchors;
     Clock::time_point start,verifyStart,timingStart;
@@ -194,6 +197,7 @@ struct Job {
     }
     // A checkpoint finish is always replayed from spawn. Keep that
     // independent trace across timing tests only for the identical queue.
+    bool finishCaptured=false;
     bool qualifying=false,qualified=false,reusedProof=false;
     Events proofP1,proofP2;
     bool extreme=false;
@@ -243,6 +247,8 @@ void launchRoute(PlayLayer* pl) {
     job.localBest=-1.f;
     job.ground={};
     job.previousTick=job.idle=0;
+    job.finishCaptured=false;
+    job.flatTick=-1;
     job.flat=job.lostSecond=false;
     job.collisionID=0;
     job.transition=-1;
@@ -296,7 +302,7 @@ void launchRoute(PlayLayer* pl) {
     // Checkpoints can accelerate exploration only. The two final runs never use them.
     // Branches may have different prefixes at the same tick.
     auto& anchors=job.anchors;
-    int limit=job.tolerance.active()?job.tolerance.base[job.tolerance.index]-2:
+    int limit=job.tolerance.active()?job.tolerance.base[job.tolerance.index]-(job.extreme?1:2):
         (p.check?p.horizon():std::numeric_limits<int>::max());
     auto end=std::lower_bound(anchors.begin(),anchors.end(),limit,
         [](Anchor const& a,int t){return a.tick<t;});
@@ -464,8 +470,23 @@ void checkTiming(PlayLayer* pl,bool rejected=false) {
             auto e=p.current;
             e[t.index]+=delta;
             if(route::human(e) && !p.blocked(e)) {
-                if(job.seeds.size()>=48) job.seeds.erase(job.seeds.begin());
+                if(job.seeds.size()>=48) {
+                    // Retain the from-scratch fallback when repairs fill the queue.
+                    auto first=job.seeds.begin();
+                    job.seeds.erase(first+int(first->empty()));
+                }
                 job.seeds.push_back(std::move(e));
+            }
+        }
+        // Do not grind through dozens of local changes to a guide whose
+        // first failing press was itself moved by cadence fitting.
+        if(!job.independent && t.index%2==0 && t.index<job.pressFallback.size() &&
+           job.pressFallback[t.index]!=p.current[t.index]) {
+            auto fallback=std::move(job.pressFallback);
+            job.pressFallback.clear();
+            if(!p.blocked(fallback)) {
+                std::erase(job.seeds,fallback);
+                job.seeds.push_back(std::move(fallback));
             }
         }
         return nextRoute(pl);
@@ -473,7 +494,7 @@ void checkTiming(PlayLayer* pl,bool rejected=false) {
     if(job.independent && !job.second && !job.partner.current.empty()) {
         job.select(true);
         t={};
-        job.patched=-1; t.begin(p.current,job.extreme);
+        job.patched=-1; t.begin(p.current,job.extreme,job.obstacles);
         return checkTiming(pl);
     }
     job.select(false);
@@ -530,7 +551,8 @@ void saveRoute(PlayLayer* pl) {
     if(ec) {std::filesystem::remove(tmp,ec); return stopBusy("Could not save macro");}
     learningCommit(true);
     s.latestRoute=file;
-    stopBusy("Verified path saved in Macros");
+    bool selected=selectVerifiedRoute(pl->m_level,run,data);
+    stopBusy(selected?"Verified path saved in Macros and selected":"Saved in Macros. Select it manually to analyze.");
 }
 } // namespace
 
@@ -540,10 +562,11 @@ void clearRoute() {job=Job{};}
 void startRouteSearch(PlayLayer* pl) {
     learningStart();
     clearRoute();
-    job.start=job.lastGain=Clock::now();
+    job.start=job.lastGain=job.verifyStart=Clock::now();
     job.live.enabled=Mod::get()->getSettingValue<bool>("pathfinder-live");
     job.independent=pl->m_level->m_twoPlayerMode;
     job.extreme=Mod::get()->getSettingValue<bool>("pathfinder-extreme");
+    job.planner.narrowGrid=job.partner.narrowGrid=job.extreme;
     job.checkpoints=Mod::get()->getSettingValue<bool>("checkpoints");
     auto& s=state();
     job.seeds.emplace_back();
@@ -551,7 +574,9 @@ void startRouteSearch(PlayLayer* pl) {
     auto const& source=preferSelected?s.last:s.analyzed;
     if(!source.inputs.empty() && source.inputs.size()<=20000) {
         if(job.independent) {
-            auto two=route::balancedGuide(seed(source,false,true));
+            auto second=seed(source,false,true);
+            auto two=route::pressGuide(second);
+            if(two.empty()) two=route::balancedGuide(second);
             job.partner.current=job.partner.guide=two;
             job.planner.otherTrack(two);
         }
@@ -567,9 +592,10 @@ void startRouteSearch(PlayLayer* pl) {
         // Imported macros can use either frame origin. Probe the complete
         // timeline without rounding individual spacings or mixing P1/P2.
         auto balanced=route::balancedGuide(raw);
+        auto preserved=route::pressGuide(raw);
         if(!job.independent && source.imported && !balanced.empty()) {
             for(int d:{1,-1}) {
-                auto shifted=balanced;
+                auto shifted=preserved.empty()?balanced:preserved;
                 for(auto& edge:shifted) edge+=d;
                 if(route::human(shifted)) add(std::move(shifted));
             }
@@ -580,11 +606,18 @@ void startRouteSearch(PlayLayer* pl) {
         if(!preferSelected) add(route::balancedGuide(seed(source,true)));
         if(!job.independent) {
             rankGuides(job.seeds);
-            // LIFO. Test the exact imported timing before fitting a new cadence.
-            if(source.imported && !raw.empty() && route::human(raw)) {
+        }
+        // An exact valid import takes priority. With short taps try the
+        // minimax fit first, then a candidate preserving all takeoffs.
+        if(source.imported && !preserved.empty()) {
+            if(preserved==raw) {
                 std::erase(job.seeds,raw);
-                job.seeds.push_back(raw);
                 job.planner.guide=raw;
+                job.seeds.push_back(raw);
+            } else if(!job.independent && preserved!=job.planner.guide) {
+                job.pressFallback=preserved;
+                std::erase(job.seeds,preserved);
+                job.seeds.insert(job.seeds.end()-1,std::move(preserved));
             }
         }
     }
@@ -652,6 +685,15 @@ void sampleFlight(PlayLayer* pl,int tick) {
         if(job.flight[1].flat(tick,b->getPositionY(),b->m_isShip && !b->m_isOnGround && !dashing(b) && !b->m_wasTeleported))
             job.flat=job.lostSecond=true;
     } else if(job.flight[1].count) job.flight[1].flat(tick,0.f,false);
+    if(job.flat) job.flatTick=tick;
+}
+
+// Freeze the terminal sample at the native finish callback. Additional
+// commands in this render update can still move the actual player.
+void captureRouteFinish(PlayLayer* pl) {
+    if(job.finishCaptured || state().dead) return;
+    job.finishCaptured=true;
+    sampleFlight(pl,state().tick);
 }
 
 bool continueRouteSearch() {
@@ -702,14 +744,16 @@ void stepRoute() {
         s.dead=true;
         s.deathTick=s.tick;
     }
-    if((!job.verify && !job.qualifying) || s.completed) sampleFlight(pl,s.tick);
+    if(s.completed) captureRouteFinish(pl);
+    else if(!job.verify && !job.qualifying) sampleFlight(pl,s.tick);
+    if(job.qualifying && s.tick>job.maxTick && s.tick/240>job.maxTick/240) job.gained();
     if(job.verify && s.tick>job.verifiedThrough[job.verify-1]) {
         job.verifiedThrough[job.verify-1]=s.tick;
         job.gained();
     } else if(job.tolerance.active()) {
         auto progress=4*job.tolerance.index+job.tolerance.variant;
         auto& best=job.timingBest[job.second];
-        if(progress>best) {best=progress;job.gained();}
+        if(progress>best) {best=progress;job.failures=0;job.gained();}
     }
     job.maxTick=std::max(job.maxTick,s.tick);
     // A zero-speed portal or loop can keep producing physics ticks forever.
@@ -719,6 +763,17 @@ void stepRoute() {
             job.localBest=at;job.lastMotion=s.tick;
         } else if(s.tick-job.lastMotion>=14400 && s.next>=s.queue.size()) {
             job.problem("60 simulated seconds without forward progress or pending inputs",s.tick);
+            // A guide can enter a loop even though the unguided opening is
+            // viable. Never treat this timeout as a proven collision prefix.
+            if(job.qualifying && !job.verify && !job.independent && !job.seeds.empty()) {
+                job.qualifying=job.qualified=false;
+                job.anchors.clear();
+                job.fromStart=true;
+                job.planner.guide.clear();
+                job.seeds.clear();
+                job.seeds.emplace_back();
+                return nextRoute(pl);
+            }
             return routeFailed("Stalled");
         }
     }
@@ -739,23 +794,22 @@ void stepRoute() {
         if(job.best>=.97f && s.tick-job.lastMotion<14400) job.gained();
         job.frontier=s.tick;job.failures=0;
     }
-    bool failed=s.dead || job.flat || job.diverged ||
-        (job.verify==2 && s.completed && job.compared!=job.trace.size());
     auto& t=job.tolerance;
+    // An update can cover multiple commands. Cache and decide the same
+    // inclusive horizon, independent of the render batch size. Never
+    // shorten the nominal run or either verification replay.
+    bool collision=s.dead && (!t.active() || s.deathTick<=t.until());
+    bool flat=job.flat && (!t.active() || job.flatTick<=t.until());
+    bool failed=collision || flat || job.diverged ||
+        (job.verify==2 && s.completed && job.compared!=job.trace.size());
     if(failed && !p.check) {
-        job.problem(job.flat?"Straight flight exceeded the realism limit":
+        job.problem(flat?"Straight flight exceeded the realism limit":
             !s.dead?"Verification replay diverged":t.active()?"Timing offset caused a collision":
             "Collision on the attempted route",s.dead?s.deathTick:job.diverged?job.mismatchTick:s.tick);
     }
-    if(failed && !job.verify && job.failures>=(job.extreme?16384:4096))
+    if(failed && !job.verify && !(t.active() && job.anchorTick) && job.failures>=(job.extreme?16384:4096))
         return routeFailed("Search stopped after repeated failures");
     if(t.active()) {
-        if(failed && job.anchorTick) {
-            // One failed perturbation does not invalidate all other branches.
-            // Confirm it from zero before eliminating a timing.
-            job.fromStart=true;
-            return launchRoute(pl);
-        }
         // Completion may happen before the shifted edge in the same update.
         bool missed=false;
         if(s.completed || s.tick>=t.until()) {
@@ -766,13 +820,19 @@ void stepRoute() {
             while(it!=end && it->time==when && it->p1==job.second) ++it;
             missed=it==end || it->time!=when || it->down!=(t.index%2==0);
         }
+        if((failed || missed) && job.anchorTick) {
+            // One failed perturbation does not invalidate all other branches.
+            // Confirm it from zero before eliminating a timing.
+            job.fromStart=true;
+            return launchRoute(pl);
+        }
         if(missed && !failed) {
             job.lostSecond=job.second;
             job.problem("Shifted input was not delivered before the test ended",p.current[t.index]);
         }
         if(failed || missed) {
-            if(failed && !job.independent && !job.anchorTick)
-                p.rejectTiming(p.current,t.index,s.dead?s.deathTick:s.tick,t.narrow?1:2);
+            if(collision && !job.independent && !job.anchorTick)
+                p.rejectTiming(p.current,t.index,s.deathTick,t.narrow?1:2);
             return checkTiming(pl,true);
         }
         if(s.completed || s.tick>=t.until()) {
@@ -788,15 +848,15 @@ void stepRoute() {
         // Reuse the last released state before the earliest shifted press
         // across all four timing checks. Never snapshot a shifted input.
         bool nearPress=t.active() && t.variant==(t.narrow?2:0) && t.index%2==0 &&
-            s.tick>=t.base[t.index]-7 && s.tick>=job.lastAnchor+8;
+            s.tick>=t.base[t.index]-(t.narrow?5:6) && s.tick>=job.lastAnchor+4;
         // Cache the released approach to the next input as well as
         // regular checkpoints. A late improvement may require hundreds
         // of attempts after the same long hold.
-        bool beforeInput=!t.active() && s.tick+8<job.obstacle && s.next<s.queue.size() && s.queue[s.next].time-s.tick<=7 &&
+        bool beforeInput=!t.active() && (job.qualifying || s.tick+8<job.obstacle) && s.next<s.queue.size() && s.queue[s.next].time-s.tick<=7 &&
             s.queue[s.next].time-s.tick>=4 && s.tick>=job.lastAnchor+16;
         bool explore=!job.verify && !t.active() && !p.check;
         if((!explore || s.tick>job.obstacle || s.tick+8<job.obstacle) &&
-           (!t.active() || s.tick<t.base[t.index]-2) &&
+           (!t.active() || s.tick<t.base[t.index]-(t.narrow?1:2)) &&
            !job.verify && (!job.qualifying || job.trials==1) && !p.check && job.checkpoints && stable(a) &&
            (!dual || stable(pl->m_player2)) && s.next%2==0 &&
            (nearPress || beforeInput || s.tick>=job.lastAnchor+
@@ -900,6 +960,7 @@ void stepRoute() {
         job.verify=1;
         job.verifyStart=Clock::now();
         job.verifiedThrough[0]=job.verifiedThrough[1]=0;
+        job.gained();
         job.fromStart=true;
         return launchRoute(pl);
     }
@@ -924,7 +985,7 @@ void stepRoute() {
                 if(job.independent)job.proofP2=job.partner.current;
             }
             p.check=0;
-            job.patched=-1; t.begin(p.current,job.extreme);
+            job.patched=-1; t.begin(p.current,job.extreme,job.obstacles);
             job.timingStart=Clock::now();
             job.timingSkipped=t.index;
             return checkTiming(pl);
@@ -960,6 +1021,7 @@ void stepRoute() {
         if(job.failures>0 && job.failures%128==0) job.fromStart=true;
         return launchRoute(pl);
     }
+    if(s.dead && !p.check && at>job.obstacle && at>0) job.obstacles.insert(at);
     job.obstacle=std::max(at,job.obstacle);
     if(!job.independent && !job.anchorTick && s.dead && !p.check && !t.active() && at>0)
         p.rejectPrefix(p.current,at);
@@ -1048,7 +1110,7 @@ void stepRoute() {
             job.segmentDeath=at;
             job.segmentAir=air;
             job.segmentTransition=job.transition>=0 && at-job.transition<=240 ? job.transition : (variable?at:-1);
-            job.patched=-1; t.begin(p.current,job.extreme);
+            job.patched=-1; t.begin(p.current,job.extreme,job.obstacles);
             job.timingStart=Clock::now();
             job.timingSkipped=t.index;
             return checkTiming(pl);
@@ -1076,15 +1138,15 @@ std::string routeStatus() {
     auto spent=static_cast<long long>(elapsed);
     auto clock=fmt::format("{}:{:02d}",spent/60,spent%60);
     auto& t=job.tolerance;
-    if((t.active() || job.verify) && job.stagnant()>=12.)
+    if((t.active() || job.verify) && job.stagnant()>=12. && job.idle)
         return fmt::format("{} - ETA stalled at tick {}   {}\nTry {}   -   F6 cancels",
             job.verify?"Verification":"Timing",state().tick,clock,job.trials);
     if(t.active()) {
         auto count=job.timingDone();
         auto total=job.timingTotal();
         if(job.segmentDeath) {
-            auto end=std::lower_bound(t.base.begin(),t.base.end(),job.segmentDeath-152);
-            total=std::size_t(end-t.base.begin());
+            auto end=std::lower_bound(t.ends.begin(),t.ends.end(),job.segmentDeath-8);
+            total=std::size_t(end-t.ends.begin());
         }
         double done=double(count)+t.fraction();
         auto seconds=std::chrono::duration<double>(Clock::now()-job.timingStart).count();
@@ -1102,12 +1164,21 @@ std::string routeStatus() {
         return fmt::format("{} {} / 2   {}\n{}   -   F6 cancels",job.retries?"Rechecking":"Verifying",job.verify,clock,
             measured>0 && seconds>=.1?eta(seconds*(2.-done)/measured):"ETA calculating");
     }
-    if(job.qualifying) return fmt::format("Checking guide   {}\nETA calculating   -   F6 cancels",clock);
+    if(job.qualifying) {
+        auto target=std::max(job.finishTick,job.maxTick);
+        auto progressTick=state().tick;
+        double span=std::chrono::duration<double>(Clock::now()-job.verifyStart).count();
+        auto value=job.trials>1 && target>progressTick && progressTick>0 && span>.1 ?
+            eta(span*(target-progressTick)/progressTick):std::string("ETA calculating");
+        return fmt::format("Checking route   {}\n{}   -   F6 cancels",clock,value);
+    }
     if(job.planner.rescanning) return fmt::format(
         "Retrying approach at tick {}   {}\nTry {}   -   ETA unknown   -   F6 cancels",
         job.planner.rescueAt,clock,job.trials);
     double remaining=job.trend.estimate(elapsed);
     if(job.best>job.trend.best+.0001 || job.best>=.99f) remaining=0.;
+    if(job.best>=.99f && !job.reachedFinish && job.stagnant()<12.)
+        return fmt::format("Best {:.2f}%   Waiting for finish\n{}   ETA unknown   -   F6 cancels",job.best*100.,clock);
     if(job.reachedFinish && job.repairTick)
         return fmt::format("Finish reached - repairing tick {}\nTry {}   {}   ETA unknown   -   F6 cancels",job.repairTick,job.trials,clock);
     auto label=job.recovering ? std::string("ETA stalled - retrying from start") : job.stagnant()>=12. ?

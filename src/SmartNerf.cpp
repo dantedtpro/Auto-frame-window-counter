@@ -201,7 +201,7 @@ struct SearchJob {
            identities(owner)!=stamp || owner->getLevelString()!=setup) return false;
         auto const& s=state();
         auto const& current=s.analyzed.inputs.empty()?s.last:s.analyzed;
-        return gaps::identity(current)==gaps::identity(source) &&
+        return current.completed && !s.temporary && gaps::identity(current)==gaps::identity(source) &&
             std::none_of(live.begin(),live.end(),[&](auto o){return !editable(o)||locked(owner,o);});
     }
     void stopTrial() {
@@ -295,6 +295,7 @@ struct SearchJob {
             return fail("Stop playtesting before starting a search.");
         auto const& s=state();
         source=s.analyzed.inputs.empty()?s.last:s.analyzed;
+        if(goal<2 || goal>16) return fail("Choose a target between 2 and 16 ticks.");
         if(!source.completed || s.temporary || source.end<=0 || source.inputs.empty() ||
            click.stale || !click.valid() || !click.down ||
            !std::is_sorted(source.inputs.begin(),source.inputs.end(),[](auto& a,auto& b){return a.time<b.time;}) ||

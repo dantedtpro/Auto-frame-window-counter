@@ -20,7 +20,7 @@ namespace fs=std::filesystem;
 // One ordered writer. Readers only see complete, immutable snapshots.
 struct Store {
     std::atomic<std::shared_ptr<Bank const>> published{};
-    std::atomic<bool> error=false;
+    std::atomic<bool> error=false,stopped=false;
     std::mutex lock;
     std::condition_variable_any wake;
     std::deque<std::vector<Pattern>> jobs;
@@ -43,10 +43,14 @@ struct Store {
                 std::sort(files.rbegin(),files.rend());
                 for(auto const& f:files) {
                     if(stop.stop_requested() || bank->count>=32768) break;
-                    auto bytes=history::read(f);
-                    auto name=std::to_string(gaps::nameKey(bytes));
-                    if(f.stem().string()==name) decode(*bank,bytes);
-                    else error=true;
+                    // A malformed file or unconvertible Windows filename
+                    // must not stop later profile reads on the shared worker.
+                    try {
+                        auto bytes=history::read(f);
+                        auto name=std::to_string(gaps::nameKey(bytes));
+                        if(!bytes.empty() && f.stem()==fs::path(name)) decode(*bank,bytes);
+                        else error=true;
+                    } catch(...) {error=true;}
                 }
                 published.store(bank);
                 for(;;) {
@@ -59,25 +63,28 @@ struct Store {
                     }
                     if(jobs.empty()) break;
                     auto batch=std::move(jobs.front());jobs.pop_front();guard.unlock();
-                    auto bytes=encode(batch);
-                    auto file=dir/(std::to_string(gaps::nameKey(bytes))+".dna");
-                    if(!history::publish(file,bytes) && history::read(file)!=bytes) error=true;
-                    auto next=std::make_shared<Bank>(*bank);
-                    for(auto& p:batch) next->add(std::move(p));
-                    bank=std::move(next);published.store(bank);
+                    try {
+                        auto bytes=encode(batch);
+                        auto file=dir/(std::to_string(gaps::nameKey(bytes))+".dna");
+                        if(!history::publish(file,bytes) && history::read(file)!=bytes) error=true;
+                        auto next=std::make_shared<Bank>(*bank);
+                        for(auto& p:batch) next->add(std::move(p));
+                        bank=std::move(next);published.store(bank);
+                    } catch(...) {error=true;}
                 }
             } catch(...) {error=true;}
+            stopped=true;
         });
     }
     bool enqueue(std::function<void()> fn) {
         std::lock_guard guard(lock);
-        if(io.size()>=64){error=true;return false;}
+        if(stopped || io.size()>=64){error=true;return false;}
         io.push_back(std::move(fn));wake.notify_one();return true;
     }
     void submit(std::vector<Pattern> data) {
         if(data.empty())return;
         std::lock_guard guard(lock);
-        if(jobs.size()>=8) {error=true;return;}
+        if(stopped || jobs.size()>=8) {error=true;return;}
         jobs.push_back(std::move(data));wake.notify_one();
     }
 };
@@ -98,6 +105,7 @@ struct Index {
     skill::Outcomes outcomes;
     std::vector<Context> trace;
     float prevX[2]{};
+    bool partnerActive=false;
     int last=-2,offered[2]={-1,-1};
     // Exact per-search keys include the channel and up to eight event times.
     std::map<std::array<int,9>,double> scores;
@@ -166,7 +174,8 @@ void learningOpen(PlayLayer* pl) {
     if(!pl || !pl->m_level || !pl->m_objects)return;
     world.total=pl->m_objects->count();
 
-    storage().start();
+    try {storage().start();}
+    catch(...) {storage().error=true;}
 }
 static fs::path profilePath(){
     auto& s=state();
@@ -195,7 +204,7 @@ skill::Outcomes recentAttempts(){return world.outcomes;}
 void logAttempt(skill::Impact hit) {
     auto id=hit.attempt;
     auto& s=state();
-    if(!storage().writer.joinable() || s.analyzed.inputs.empty())return;
+    if(storage().stopped || !storage().writer.joinable() || s.analyzed.inputs.empty())return;
     if(world.epoch==s.skillEpoch)world.outcomes.add(hit);
     ++generation;
     std::vector<skill::Entry> events;
@@ -209,6 +218,12 @@ void logAttempt(skill::Impact hit) {
 }
 static void readProfile(){
     auto& s=state();
+    if(storage().stopped) {
+        if(world.load || world.epoch!=s.skillEpoch) {
+            world.load.reset();world.outcomes={};world.epoch=s.skillEpoch;++generation;
+        }
+        return;
+    }
     if(busy() || s.temporary || s.analyzed.inputs.empty() || !storage().writer.joinable())return;
     if(world.epoch!=s.skillEpoch) {
         // Never expose another macro's outcomes, even if the I/O queue
@@ -278,7 +293,7 @@ void learningStart(){
 }
 bool learningAvailable(){return world.active && world.active->count;}
 void learningReset(){
-    world.trace.clear();world.last=-2;
+    world.trace.clear();world.last=-2;world.partnerActive=false;
     world.active=storage().published.load();
 }
 void learningTick(PlayLayer* pl,int tick,bool lookup) {
@@ -290,6 +305,7 @@ void learningTick(PlayLayer* pl,int tick,bool lookup) {
         auto p=i?pl->m_player2:pl->m_player1;
         auto x=p->getPositionX();
         int vx=quant(x-world.prevX[i],100);world.prevX[i]=x;
+        if(i && !world.partnerActive)continue;
         if(tick%16 || tick!=world.last+1 || !vx || p->m_wasTeleported || p->m_isDashing)continue;
         if(lookup && (!world.active || !world.active->modes[mode(p)]))continue;
         bool risky=world.risky || dual;
@@ -308,6 +324,10 @@ void learningTick(PlayLayer* pl,int tick,bool lookup) {
             auto partner=geometry(pl,other,risky);
             if(!partner)continue;
             shape=mix(shape,partner);
+            shape=mix(shape,quant(other->m_yVelocity,4));
+            auto partnerBox=other->getObjectRect();
+            shape=mix(shape,quant(partnerBox.size.width,10));
+            shape=mix(shape,quant(partnerBox.size.height,10));
             shape=mix(shape,quant(other->m_vehicleSize,100));
             shape=mix(shape,quant(other->m_gravity,1000));
             shape=mix(shape,quant(other->getPositionX()-x,100));
@@ -321,6 +341,7 @@ void learningTick(PlayLayer* pl,int tick,bool lookup) {
                         quant(p->m_gravity,1000),vx,quant(p->m_yVelocity,4),risky};
         if(context.valid() && world.trace.size()<32768)world.trace.push_back(context);
     }
+    world.partnerActive=independent && dual;
     world.last=tick;
 }
 void learningCommit(bool solved) {

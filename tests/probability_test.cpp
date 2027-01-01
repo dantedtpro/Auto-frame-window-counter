@@ -9,6 +9,10 @@ int main(){
     assert(!d.main.hit(-.5) && d.main.hit(2));
     d.nextTime=200;d.following={{0,4,{0}}};
     for(int i=1;i<=16;++i)d.observe({Id(i),i%2?0.:3.,false});
+    Cursor ordered;
+    assert(ordered.accept(d,105,true,{1,0,false}));
+    assert(!ordered.accept(d,100,false,{1,0,false}));
+    assert(!ordered.accept(d,102,true,{1,0,false}));
     auto src=d.encode();assert(Data::decode(src).encode()==src);
     assert(Data::decode("2 "+src).samples.empty());
     assert(Data::decode(src.substr(0,src.size()-1)).samples.empty());

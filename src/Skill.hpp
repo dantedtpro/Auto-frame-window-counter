@@ -76,9 +76,11 @@ struct Data {
     double nextTime=0;
     void observe(Error e) {
         if(!e.attempt || !std::isfinite(e.delta) || std::abs(e.delta)>24) return;
-        if(!samples.empty() && samples.back().attempt==e.attempt)return;
-        if(samples.size()>=48)samples.erase(samples.begin());
-        samples.push_back(e);
+        auto pos=std::lower_bound(samples.begin(),samples.end(),e.attempt,
+            [](Error const& a,Id id){return a.attempt<id;});
+        if(pos!=samples.end() && pos->attempt==e.attempt)return;
+        samples.insert(pos,e);
+        if(samples.size()>48)samples.erase(samples.begin());
     }
     // Run-length coding preserves disconnected windows without storing
     // a separate JSON element for every sub-tick.

@@ -153,6 +153,7 @@ class $modify(PlayLayer) {
     bool init(GJGameLevel* level, bool dontCreateObjects) {
         auto& s = afw::state();
         afw::clearRoutePreview();
+        afw::clearRoute();
         s = afw::State{};
         if (!PlayLayer::init(level, dontCreateObjects)) return false;
         afw::learningOpen(this);
@@ -169,7 +170,7 @@ class $modify(PlayLayer) {
         }
 
         if (session.mode==afw::Mode::Analyze && !session.resetting && session.phase==afw::routePhase) {
-            markDeath();
+            if(!session.completed) markDeath();
             return;
         }
         afw::closeAttempt(false);
@@ -178,7 +179,7 @@ class $modify(PlayLayer) {
         session.checkpointIO=true;
         // Restore the level counters immediately, including the final reset
         // during stopBusy. Leave actual user resets and global stats alone.
-        bool simulation=session.mode==afw::Mode::Analyze && session.resetting;
+        bool simulation=afw::busy() && session.resetting;
         PlayLayer::resetLevel();
         if(simulation && m_level) {
             m_level->m_attempts=session.attempts;
@@ -191,7 +192,7 @@ class $modify(PlayLayer) {
     void destroyPlayer(PlayerObject* player, GameObject* object) {
         if (afw::busy() && (!object || object != m_anticheatSpike)) {
             auto& s = afw::state();
-            if(s.resetting || s.introLeft>0) return;
+            if(s.resetting || s.introLeft>0 || (s.completed && s.mode==afw::Mode::Analyze && s.phase==afw::routePhase)) return;
             if (!s.dead) {
                 if(s.mode==afw::Mode::Analyze && s.phase==afw::routePhase)
                     afw::routeCollision(player && player==m_player2,object?object->m_objectID:0);
@@ -224,6 +225,8 @@ class $modify(PlayLayer) {
     void playEndAnimationToPos(CCPoint position) {
         auto& s=afw::state();
         if (afw::busy() && !s.resetting) {
+            if(!s.completed && s.mode==afw::Mode::Analyze && s.phase==afw::routePhase)
+                afw::captureRouteFinish(this);
             if(!s.completed) s.finishTick=s.tick;
             s.completed=true;
             return;
@@ -234,7 +237,11 @@ class $modify(PlayLayer) {
     void levelComplete() {
         if (afw::busy()) {
             auto& s=afw::state();
-            if(!s.resetting && s.introLeft<=0 && !s.completed) { s.finishTick=s.tick;s.completed=true; }
+            if(!s.resetting && s.introLeft<=0 && !s.completed) {
+                if(s.mode==afw::Mode::Analyze && s.phase==afw::routePhase)
+                    afw::captureRouteFinish(this);
+                s.finishTick=s.tick;s.completed=true;
+            }
             return;
         }
         if(!afw::state().dead && !afw::state().resetting && !afw::nerfSandbox) afw::deathReport(false);
@@ -322,6 +329,8 @@ class $modify(PlayLayer) {
 class $modify(AFWEditor, LevelEditorLayer) {
     bool init(GJGameLevel* level, bool noUI) {
         if(afw::nerfSandbox) return LevelEditorLayer::init(level,noUI);
+        afw::clearRoutePreview();
+        afw::clearRoute();
         afw::state() = afw::State{};
         if (!LevelEditorLayer::init(level, noUI)) return false;
         afw::loadResults(level);

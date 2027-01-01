@@ -32,11 +32,58 @@ Written writeBinary(std::string path,ByteVector const& b){
 Result<ByteVector> readBinary(std::string path){auto b=history::read(path);return {ByteVector(b.begin(),b.end())};}
 Result<matjson::Value> readJson(std::string path){return {matjson::Value::parse(history::read(path))};}
 }
-'''+codec+cut(p,'void projClear','static float lift')+cut(p,'static std::filesystem::path projPath','std::string corridorReport()')+cut(p,'static void loadSolo','void framegapsReplay()').replace('.isObject()', '.is_object()').replace('.isArray()', '.is_array()')+'''
+using cocos2d::CCPoint;
+struct PlayerObject {
+ bool m_isShip=false,m_isUpsideDown=false,m_wasTeleported=false;
+ float m_vehicleSize=1,dy=0;
+ CCPoint getPosition(){return {100,20};}
+ struct Rect {CCPoint origin;struct Size{float width,height;}size;};
+ Rect getObjectRect(){return {{85,5+dy},{30,30}};}
+};
+struct GapLayer {
+ PlayerObject* m_player1;
+ PlayerObject* m_player2;
+ struct Game {bool m_isDualMode=false;} m_gameState;
+};
+bool fastChecking(){return false;}
+'''+codec+cut(p,'void projClear','static std::filesystem::path projPath').replace('GJBaseGameLayer*','GapLayer*')+cut(p,'static std::filesystem::path projPath','std::string corridorReport()')+cut(p,'static void loadSolo','void framegapsReplay()').replace('.isObject()', '.is_object()').replace('.isArray()', '.is_array()')+'''
+std::filesystem::path macroPath(GJGameLevel*){return "./macro-42.json";}
+'''+cut(s,'static bool matchesSelection','void loadResults')+cut(s,'bool selectVerifiedRoute','Run load(GJGameLevel* level)')+'''
 }
 int main(){
  using namespace afw;
  GJGameLevel level;
+ PlayerObject a,b;GapLayer layer{&a,&b};
+ st.mode=Mode::Analyze;st.phase=5;
+ for(st.tick=1;st.tick<=5;++st.tick)projTick(&layer);
+ projEnd(true);
+ st.phase=0;
+ for(st.tick=1;st.tick<=5;++st.tick){a.dy=st.tick==3?14.f:0.f;projTick(&layer);}
+ assert(st.gapTrial.size()==3 && st.gapTrial[0].tick==2 &&
+        st.gapTrial[1].box.y==19 && st.gapTrial[2].tick==4);
+ projEnd(true);
+ st=State{};
+
+ Run solved;
+ solved.completed=solved.imported=true;solved.end=400;
+ solved.inputs.push_back({12.,1,true,true});
+ auto text=runJson(solved).dump();
+ std::ofstream(macroPath(&level))<<"original";
+ assert(selectVerifiedRoute(&level,solved,text));
+ assert(history::read(macroPath(&level))==text && st.last.end==400);
+ int backups=0;
+ for(auto const& e:std::filesystem::directory_iterator("."))
+    if(e.path().extension()==".bak"){assert(history::read(e.path())=="original");++backups;}
+ assert(backups==1);
+ assert(selectVerifiedRoute(&level,solved,text));
+ auto later=solved;later.inputs.push_back({20.,1,true,false});
+ assert(!matchesSelection(later,solved,false) && matchesSelection(later,solved,true));
+ later.inputs.front().p1=false;
+ assert(!matchesSelection(later,solved,true));
+ assert(!history::replaceSlot(macroPath(&level),"") && history::read(macroPath(&level))==text);
+ assert(history::replaceSlot(macroPath(&level),"next") && history::read(macroPath(&level))=="next");
+ st=State{};
+
  st.mapOnly=true;st.macro.end=20;
  st.macro.inputs.push_back({4.5,1,true,true});
  st.last=st.macro;st.buildingSource=gaps::identity(st.last);
@@ -48,6 +95,11 @@ int main(){
  level.m_levelString="abc";loadSolo(&level);
  assert(st.solo.generation==id && !st.solo.spans.empty() && st.soloRun.inputs.front().time==4.5);
  assert(st.gapGeneration==71 && st.gapKey==72);
+ auto fake=id+1;
+ std::filesystem::copy_file(archiveMap(id),archiveMap(fake));
+ std::filesystem::copy_file(archiveMap(id).replace_extension(".gaps"),archiveMap(fake).replace_extension(".gaps"));
+ projLoad(&level,fake);assert(!st.gapGeneration && st.gapSpans.empty());
+ st.gapGeneration=71;st.gapKey=72;
  st.solo={};std::ofstream(archiveMap(id).replace_extension(".gaps"))<<"bad";
  loadSolo(&level);assert(st.solo.spans.empty() && st.gapGeneration==71 && st.gapKey==72);
 }

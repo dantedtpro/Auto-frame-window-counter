@@ -183,12 +183,16 @@ struct Map {
             }
         }
     }
+    static bool continuous(Sample a,Sample b) {
+        auto u=a.box,v=b.box;
+        return !b.teleport && b.tick==a.tick+1 && a.player==b.player &&
+            u.w==v.w && u.h==v.h && valid(v) && valid(u) &&
+            std::abs(u.x-v.x)<10 && std::abs(u.y-v.y)<std::clamp(u.h,10.f,32.f);
+    }
     void sweep(Sample a,Sample b,bool survived) {
         add(b.box,survived);
         auto u=a.box,v=b.box;
-        if (b.teleport || b.tick!=a.tick+1 || a.player!=b.player ||
-            u.w!=v.w || u.h!=v.h || !valid(v) || !valid(u) ||
-            std::abs(u.x-v.x)>=10 || std::abs(u.y-v.y)>=10) return;
+        if(!continuous(a,b)) return;
         if(u.x>v.x) std::swap(u,v);
         float dx=v.x-u.x,dy=v.y-u.y;
         if(dx<=u.w && std::abs(dy)<=u.h && (dx==0 || dy==0)) return;
@@ -241,7 +245,25 @@ struct DualMap {
         auto& segment=lane[std::size_t(now.tick)%lane.size()];
         if(segment.after==now && segment.before==prev) return;
         segment={prev,now};
-        players[now.player].sweep(prev,now,survived);
+        auto& map=players[now.player];
+        // The prior box must already have been rasterized on this exact
+        // player and outcome. On a horizontal run only the leading strip
+        // can contribute new columns. Keep teleports and pad arcs separate.
+        if(prev.box.y==now.box.y && Map::continuous(prev,now) &&
+           lane[std::size_t(prev.tick)%lane.size()].after==prev &&
+           std::abs(now.box.x-prev.box.x)<=now.box.w) {
+            auto a=prev.box,b=now.box;
+            int from=Map::first(b.x),to=Map::first(b.x+b.w);
+            if(b.x>=a.x) from=Map::first(a.x+a.w);
+            else to=Map::first(a.x);
+            for(int x=from;x<to;++x) {
+                int base=x & ~(Map::page-1);
+                auto& col=map.columns[base][x-base];
+                Column::merge(survived?col.safe:col.failed,{b.y,b.y+b.h});
+            }
+            return;
+        }
+        map.sweep(prev,now,survived);
     }
     std::vector<Span> finish() {
         for(auto& lane:recent) lane.clear();
@@ -252,8 +274,12 @@ struct DualMap {
         return out;
     }
     void restore(Span r) {
-        if(r.safe<0 || r.safe>3) return;
-        players[r.safe>>1].add({float(r.x),r.low,1.f,r.high-r.low},(r.safe&1)!=0);
+        if(!validSpan(r)) return;
+        // A merged column can exceed the size of any individual icon.
+        // Restoring it as a hitbox loses tall ranges and rounds endpoints.
+        int base=r.x & ~(Map::page-1);
+        auto& col=players[r.safe>>1].columns[base][r.x-base];
+        Column::merge((r.safe&1)?col.safe:col.failed,{r.low,r.high});
     }
 };
 }

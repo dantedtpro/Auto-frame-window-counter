@@ -3,6 +3,7 @@
 #include "Gdr.hpp"
 #include <algorithm>
 #include <cstdint>
+#include <cmath>
 #include <cstring>
 #include <sstream>
 #include <string>
@@ -31,9 +32,23 @@ inline void fromJson(nlohmann::json const& j, Parsed& out) {
     if (!j.is_object()) { out.error = "Not a macro file"; return; }
     if (j.contains("inputs") && j["inputs"].is_array()) { // GDR (json or msgpack)
         out.fps = number(j, "framerate", 240);
-        for (auto const& i : j["inputs"]) if (i.is_object())
-            out.actions.push_back({number(i, "frame"), static_cast<int>(number(i, "btn", 1)),
+        if(j.contains("framerate") && (!j["framerate"].is_number() || !std::isfinite(out.fps) || out.fps<=0)) {
+            out.error="Invalid GDR frame rate";return;
+        }
+        for (auto const& i : j["inputs"]) {
+            auto btn=number(i,"btn",1);
+            auto flag=[&](char const* key) {
+                double value=number(i,key,-1);
+                return value==0 || value==1;
+            };
+            if(!i.is_object() || (i.contains("btn") && !i["btn"].is_number()) ||
+               !(btn==1 || btn==2 || btn==3) || !i.contains("frame") || !i["frame"].is_number() ||
+               !flag("down") || (i.contains("2p") && !flag("2p"))) {
+                out.error="Invalid GDR input";return;
+            }
+            out.actions.push_back({number(i, "frame"), static_cast<int>(btn),
                 number(i, "2p") != 0, number(i, "down") != 0});
+        }
     } else if (j.contains("events") && j.contains("meta") && j["meta"].is_object()) { // Mega Hack .mhr.json
         out.fps = number(j["meta"], "fps", 240);
         for (auto const& i : j["events"]) if (i.is_object() && i.contains("down"))
@@ -52,6 +67,30 @@ inline void fromJson(nlohmann::json const& j, Parsed& out) {
         for (auto const& i : j["Echo Replay"]) if (i.is_object())
             out.actions.push_back({number(i, "Frame") + start, 1, number(i, "Player 2") != 0, number(i, "Hold") != 0});
     } else out.error = "Unknown JSON macro";
+}
+
+// Match the native AFW reader on the first import, before Pathfinder sees
+// the guide. Repeated key states are not new edges. Preserve original ties.
+inline bool timeline(Parsed& data,double offset) {
+    if(!data.error.empty() || !std::isfinite(data.fps) || data.fps<=0 || !std::isfinite(offset)) return false;
+    for(auto& a:data.actions) {
+        double t=a.frame*240./data.fps+1.+offset;
+        if(!std::isfinite(t) || t>1.e8 || t< -1.e8 || a.button<1 || a.button>3) return false;
+        a.frame=std::max(0.,t);
+    }
+    std::stable_sort(data.actions.begin(),data.actions.end(),[](auto const& a,auto const& b){
+        return a.frame<b.frame;
+    });
+    bool held[2][4]{};
+    std::size_t n=0;
+    for(auto a:data.actions) {
+        auto& down=held[a.p2][a.button];
+        if(down==a.down) continue;
+        down=a.down;
+        data.actions[n++]=a;
+    }
+    data.actions.resize(n);
+    return n>0 && n<=20000;
 }
 
 // name must be lowercase
@@ -114,7 +153,7 @@ inline Parsed parse(std::vector<uint8_t> data, std::string const& name) {
         }
     } else out.error = "Format not supported";
     if (out.error.empty() && out.actions.empty()) out.error = "The macro has no inputs";
-    if (out.fps <= 0) out.fps = 240;
+    if(out.error.empty() && (!std::isfinite(out.fps) || out.fps<=0)) out.error="Invalid macro frame rate";
     return out;
 }
 

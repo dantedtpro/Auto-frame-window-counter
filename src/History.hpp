@@ -1,5 +1,6 @@
 #pragma once
 #include <filesystem>
+#include <chrono>
 #include <fstream>
 #include <algorithm>
 #include <vector>
@@ -32,6 +33,16 @@ inline bool publish(fs::path path,std::string const& data) {
     in.close();
     if(fs::exists(path,ec)||ec) return false;
     fs::rename(temp,path,ec);
+    return !ec;
+}
+// Only for the mutable active slot. Archived analyses remain append-only.
+inline bool replaceSlot(fs::path const& slot,std::string const& data) {
+    if(data.empty()) return false;
+    auto stage=slot;
+    stage+="."+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".new";
+    if(!publish(stage,data)) return false;
+    std::error_code ec;
+    fs::rename(stage,slot,ec);
     return !ec;
 }
 inline std::vector<fs::path> files(fs::path const& dir,bool& failed) {

@@ -26,6 +26,7 @@ inline Forecast forecast(std::vector<Edge> const& edges,Outcomes const& log,
     std::map<Id,Impact> deaths;
     for(auto& x:log.recent)if(x.died)deaths.emplace(x.attempt,x);
     auto older=log.older;
+    // Prefer native outcomes over imported observations for the same ID.
     std::map<Id,int> linked;
     for(auto& e:edges) {
         if(cancel.load())return {};
@@ -37,6 +38,7 @@ inline Forecast forecast(std::vector<Edge> const& edges,Outcomes const& log,
             if(older.size()>48)older.erase(older.begin());
         }
     }
+    for(auto const& hit:log.recent) older.erase(hit.attempt);
     result.unlinked=int(deaths.size()-linked.size());
     result.legacy|=!older.empty();
     for(auto [id,tick]:older)if(!deaths.contains(id)) {

@@ -27,7 +27,7 @@ struct PlayLayer:GJBaseGameLayer{
 namespace afw {
  enum class Mode {Record,Analyze};
  constexpr int routePhase=11;
- struct State{
+ struct State{ bool completed=false;
     bool resetting=false,dead=false,full=false;
     int phase=0,tick=133,deathTick=0,introLeft=0;
     double deathPercent=0;
@@ -58,6 +58,8 @@ int main(){
  o.m_objectID=8;l.lethal=true;l.destroyPlayer(l.m_player2,&o);
  assert(count==1 && logged.type==8 && logged.player==2 && logged.percent==20.5);
  l.destroyPlayer(l.m_player1,nullptr);assert(count==1);
+ s={};s.mode=Mode::Analyze;s.phase=routePhase;s.completed=true;
+ l.destroyPlayer(l.m_player1,&o);assert(!s.dead && count==1);
  for(int i=0;i<3;i++) {
     Layer test;s={};test.m_isPracticeMode=i==0;s.resetting=i==1;
     if(i==2)s.mode=Mode::Analyze;

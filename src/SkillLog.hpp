@@ -80,9 +80,10 @@ inline Observations readLog(std::filesystem::path path,Outcomes* outcomes=nullpt
         }
         for(auto& entry:parsed) {
             auto& v=out[entry.key];
-            if(!v.empty() && v.back().attempt>=id)continue;
-            if(v.size()>=48)v.erase(v.begin());
-            v.push_back(entry.error);
+            auto pos=std::lower_bound(v.begin(),v.end(),id,[](auto const& e,Id key){return e.attempt<key;});
+            if(pos!=v.end() && pos->attempt==id)continue;
+            v.insert(pos,entry.error);
+            if(v.size()>48)v.erase(v.begin());
         }
     }
     return out;

@@ -228,7 +228,10 @@ static void drawNote(CCNode* hud, float scale) {
 // Draw once per displayed frame. Simulation samples stay in world space.
 static void drawRouteView(GJBaseGameLayer* layer,CCNode* hud) {
     auto const& live=routeView();
-    if(!live.enabled || !layer->m_objectLayer || state().resetting) return;
+    if(!live.enabled || !layer->m_objectLayer || state().resetting) {
+        clearRoutePreview();
+        return;
+    }
     if((liveInk && liveInk->getParent()!=layer->m_objectLayer) ||
        (livePanel && livePanel->getParent()!=hud)) clearRoutePreview();
     auto world=layer->m_objectLayer;
@@ -292,6 +295,8 @@ static void drawRouteView(GJBaseGameLayer* layer,CCNode* hud) {
 
 void refreshVisuals(GJBaseGameLayer* layer) {
     auto& s = state();
+    if((liveInk || livePanel) && (s.mode!=Mode::Analyze || s.phase!=routePhase))
+        clearRoutePreview();
     bool rings = plan::showRings(inEditor(), s.showInEditor, s.mode == Mode::Play,
                                  s.mode == Mode::Analyze, s.projection);
     if (!rings && s.markersBuilt) clearRings(layer);
@@ -376,7 +381,7 @@ void refreshVisuals(GJBaseGameLayer* layer) {
     };
 
     // en el editor el contador solo se ve mientras probas
-    bool has = !s.results.empty() && s.mode != Mode::Analyze && watching();
+    bool has = !s.soloPlayback && !s.mapOnly && !s.results.empty() && s.mode != Mode::Analyze && watching();
     float y = win.height - 3;
     int count[12] = {};
     Result const* last = nullptr;

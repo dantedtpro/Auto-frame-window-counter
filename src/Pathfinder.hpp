@@ -136,6 +136,37 @@ inline Events fitGuide(Events const& source) {
     return human(fitted)?fitted:usablePrefix(fitted);
 }
 
+// Keep the original takeoff ticks whenever the spacing rules permit it.
+// Moving a short release by N ticks is often harmless on ground, whereas
+// moving a press by even one tick can lose an orb or the next platform.
+inline Events pressGuide(Events const& raw) {
+    if(raw.empty() || raw.size()>20000) return {};
+    Events e;
+    e.reserve(raw.size());
+    for(std::size_t i=0;i<raw.size();++i) {
+        if(raw[i]<1 || raw[i]>100000000) return {};
+        if(i%2) {
+            int lo=raw[i-1]+minEdge;
+            int hi=i+1<raw.size()?raw[i+1]-minEdge:100000000;
+            if(lo>hi) return {};
+            e.push_back(std::clamp(raw[i],lo,hi));
+        } else e.push_back(raw[i]);
+        if(humanSuffix(e,i)) continue;
+        // An expanded tap can create an artificial repeating cadence.
+        // Try the nearest legal release instead of moving the next press.
+        if(i<2) return {};
+        auto j=(i%2)?i:i-1;
+        bool found=false;
+        for(int d:{-1,1,-2,2,-3,3,-4,4}) {
+            e[j]+=d;
+            if(humanSuffix(e,j)) {found=true;break;}
+            e[j]-=d;
+        }
+        if(!found) return {};
+    }
+    return human(e)?e:Events{};
+}
+
 // A forward-only adjustment shifts the entire debt onto the last tap
 // of a burst. Compute the smallest symmetric radius admitting the spacing
 // constraints, then project each command into its feasible interval.
@@ -226,17 +257,31 @@ struct Tolerance {
     std::size_t index=0, passed=0;
     int variant=0;
     bool active() const {return index<base.size();}
-    int until() const {return base[index]+144;}
+    Events ends;
+    int until() const {return ends[index];}
     bool narrow=false;
     double fraction() const {return narrow?(variant-2)*.5:variant*.25;}
-    void begin(Events const& e,bool extreme=false) {
+    void begin(Events const& e,bool extreme=false,std::set<int> const& obstacles={}) {
+        if(narrow!=extreme) passed=0;
+        Events horizons;
+        horizons.reserve(e.size());
+        for(auto tick:e) {
+            int end=tick+144;
+            // Include a known late impact from this search, even when
+            // its approach starts outside the usual 144-tick horizon.
+            auto hit=obstacles.upper_bound(tick+240);
+            if(hit!=obstacles.begin()) end=std::max(end,*std::prev(hit));
+            horizons.push_back(end);
+        }
         narrow=extreme;
         auto mismatch=std::mismatch(e.begin(),e.end(),previous.begin(),previous.end());
         auto common=std::size_t(mismatch.first-e.begin());
         int boundary=std::min(common<e.size()?e[common]:1000000000,
                               common<previous.size()?previous[common]:1000000000);
         index=0;
-        while(index<std::min(common,passed) && e[index]+147<boundary) ++index;
+        while(index<std::min(common,passed) && index<ends.size() &&
+              horizons[index]<=ends[index] && horizons[index]+3<boundary) ++index;
+        ends=std::move(horizons);
         patchedEdge=std::size_t(-1);
         base=previous=e;
         passed=index;
@@ -394,6 +439,7 @@ struct Planner {
     // The beam can evict a useful entrance before a two-edge timing
     // combination ever improves the death tick. Keep one independent seed.
     Events entrance;
+    bool narrowGrid=false;
     int jointAt=0,cell=0,roll=0,lastWide=-1;
     // Relative offsets of recent successful holds. They are suggestions
     // only: every new application goes through the ordinary GD trials.
@@ -516,18 +562,32 @@ struct Planner {
         }
         return false;
     }
-    // Every five-tick press cell is paired with each release cell once.
+    int sweepSpan() const { return narrowGrid?65:side; }
+    int openingRows() const { return !narrowGrid && entrance.empty()?4:0; }
+    int sweepLimit() const { return sweepSpan()*(sweepSpan()+openingRows()); }
+    // Probe diverse releases at spawn, then rotate through hold lengths.
+    // accept() deduplicates overlapping candidates. Extreme samples every
+    // three ticks on both axes to match its narrower timing test.
     bool jointSweep(int& budget) {
-        while(cell<side*side && budget>0) {
+        int pitch=narrowGrid?3:5;
+        int span=sweepSpan();
+        int groups=narrowGrid?26:16;
+        int opening=openingRows();
+        while(cell<sweepLimit() && budget>0) {
             --budget;
-            // Sample across hold lengths and approach times. Visit the
-            // final half of the approach first, then the longer coasts.
-            int k=cell++, row=k/side, x=(k%side*17+5)%side;
-            int y=row<20 ? (row*7+x*3+1)%20 : 20+((row-20)*7+x*3+1)%19;
-            // After the first solved hold, vary the offsets across the
-            // whole range instead of repeatedly favouring late releases.
-            if(!entrance.empty()) y=(x*11+row*16+3)%side;
-            int press=jointAt-3-x*5,release=jointAt-3-y*5;
+            int k=cell++,row=k/span,x=(k%span*17+5)%span;
+            int y;
+            if(!narrowGrid && !entrance.empty()) y=(x*11+row*16+3)%span;
+            else if(row<opening) y=(row*7+x*3+1)%20;
+            else {
+                row-=opening;
+                // Rotate the duration order separately for each press.
+                int length=row<groups ? 2+(row*7+x*3+1)%groups :
+                    2+groups+(row-groups+x*3)%(span-groups);
+                y=x-length;
+            }
+            int press=jointAt-(pitch+1)/2-x*pitch,release=jointAt-(pitch+1)/2-y*pitch;
+            if(y<0) continue;
             if(press<1 || release-press<minEdge) continue;
             auto end=std::upper_bound(entrance.begin(),entrance.end(),press-minEdge);
             auto keep=std::size_t(end-entrance.begin()) & ~std::size_t{1};
@@ -934,9 +994,9 @@ struct Planner {
             if(!accept(std::move(e))) continue;
             return true;
         }
-        if(jointAt && cell<side*side) {
+        if(jointAt && cell<sweepLimit()) {
             if(jointSweep(budget)) return true;
-            yielded=cell<side*side;
+            yielded=cell<sweepLimit();
             if(yielded) return false;
         }
         if(jointAt>=199 && longHold(budget)) return true;

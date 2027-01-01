@@ -36,7 +36,7 @@ inline Id fingerprint(std::vector<Edge> const& edges,bool complete) {
     auto mix=[&](Id n){h=(h^n)*1099511628211ULL;};
     mix(complete);
     for(auto const& e:edges) {
-        mix(std::bit_cast<Id>(e.time));mix(e.lane);mix(e.mode);mix(e.section);mix(e.down);mix(e.valid);mix(std::bit_cast<Id>(e.end));
+        mix(std::bit_cast<Id>(e.time));mix(e.lane);mix(e.mode);mix(e.section);mix(e.down);mix(e.valid);mix(e.shared);mix(std::bit_cast<Id>(e.end));
         for(auto const& a:e.data.samples){mix(a.attempt);mix(std::bit_cast<Id>(a.delta));mix(a.missed);mix(a.death);}
         mix(e.data.samples.size());mix(std::bit_cast<Id>(e.data.nextTime));
         auto mask=[&](Mask const& m){
@@ -65,7 +65,7 @@ struct Cursor {
             }
         }
         bool hit=!sample.missed && time+delta>last && mask->hit(delta);
-        if(!sample.missed)last=time+delta;
+        if(!sample.missed)last=std::max(last,time+delta);
         if(down){press=hit?&data:nullptr;offset=delta;}
         return hit;
     }

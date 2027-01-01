@@ -168,6 +168,10 @@ int main(){
     SearchJob stale;search(stale);assert(stale.ready);
     owner.level.m_levelString="B";
     assert(!stale.apply() && !owner.undos && owner.spike.y==15);
+    SearchJob partial;search(partial);assert(partial.ready);
+    original.last.completed=false;
+    assert(!partial.apply() && !owner.undos && owner.spike.y==15);
+    original.last.completed=true;
     SearchJob valid;search(valid);
     assert(valid.ready && copies==2 && valid.audit.measured[0].width()==5);
     assert(valid.apply() && owner.undos==1 && owner.spike.y==14);

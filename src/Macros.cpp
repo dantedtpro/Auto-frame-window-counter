@@ -28,7 +28,7 @@ bool looksLikeMacro(fs::path const& p) {
         if (ext == e) return true;
     if (ext != ".json" || name.starts_with("macro-") || name.starts_with("analisis-")) return false;
     auto folder = lower(utf(p.parent_path()));
-    return name.ends_with(".gdr.json") || name.ends_with(".mhr.json") || folder.find("macro") != std::string::npos ||
+    return name.ends_with(".afw.json") || name.ends_with(".gdr.json") || name.ends_with(".mhr.json") || folder.find("macro") != std::string::npos ||
         folder.find("replay") != std::string::npos || folder.ends_with("importar");
 }
 
@@ -117,8 +117,15 @@ void scanMacros(geode::Function<void(std::vector<FoundMacro>)> done) {
             if(!ec) found.push_back({latest,utf(latest.filename()),utf(latest.parent_path().filename()),
                 time,size,sourceOf(latest),typeOf(latest),createdOn(latest)});
         }
-        for (auto const& [root, depth] : roots)
-            scan(root, depth, found, std::chrono::steady_clock::now() + std::chrono::milliseconds(1500));
+        for (auto const& [root, depth] : roots) {
+            try {
+                scan(root, depth, found, std::chrono::steady_clock::now() + std::chrono::milliseconds(1500));
+            } catch(std::filesystem::filesystem_error const&) {
+                // Disconnected drives or invalid paths do not invalidate
+                // the macros already found in the remaining folders.
+                continue;
+            }
+        }
         std::sort(found.begin(), found.end(), [&latest](FoundMacro const& a, FoundMacro const& b) {
             if((a.path==latest)!=(b.path==latest)) return a.path==latest;
             return a.time != b.time ? a.time > b.time : a.path < b.path;
@@ -135,6 +142,11 @@ void scanMacros(geode::Function<void(std::vector<FoundMacro>)> done) {
 bool useMacro(fs::path const& path) {
     auto layer = activeLayer();
     if (!layer || busy()) return false;
+    auto activate=[&](Run const& run) {
+        if(selectVerifiedRoute(layer->m_level,run,runJson(run).dump(matjson::NO_INDENTATION))) return true;
+        say("Could not save the macro. Previous selection kept.", NotificationIcon::Error);
+        return false;
+    };
     // Native optimized copies retain their fractional ticks and end point.
     // They already include the import offset.
     if (lower(utf(path.filename())).ends_with(".afw.json")) {
@@ -149,16 +161,7 @@ bool useMacro(fs::path const& path) {
             return false;
         }
         run.imported = true;
-        auto& s = state();
-        s.cur = {};
-        s.last = run;
-        s.results.clear();
-        s.analyzed = {};
-        s.lstar = s.linked = 0;
-        s.markersDirty = true;
-        projClear();
-        save(layer->m_level,run);
-        return true;
+        return activate(run);
     }
     auto data = utils::file::readBinary(utf(path));
     if (!data) { say("Could not read the file", NotificationIcon::Error); return false; }
@@ -167,28 +170,20 @@ bool useMacro(fs::path const& path) {
 
     Run run;
     double offset = static_cast<double>(Mod::get()->getSettingValue<int64_t>("import-offset"));
+    if(!macro::timeline(parsed,offset)) {
+        say(parsed.actions.size()>20000?"Macro exceeds 20,000 inputs":"No usable input timeline",NotificationIcon::Error);
+        return false;
+    }
     for (auto const& a : parsed.actions) {
-        if (run.inputs.size() >= 20000) break;
-        Input in{std::max(0.0, a.frame * 240.0 / parsed.fps + 1 + offset),
-            a.button >= 1 && a.button <= 3 ? a.button : 1, !a.p2, a.down};
+        Input in{a.frame,a.button,!a.p2,a.down};
         in.hold = true;
         run.inputs.push_back(in);
     }
-    std::stable_sort(run.inputs.begin(), run.inputs.end(), [](Input const& a, Input const& b) { return a.time < b.time; });
     run.end = static_cast<int>(run.inputs.back().time) + 240;
     run.completed = true;
     run.imported = true;
 
-    auto& s = state();
-    s.cur = {};
-    s.last = run;
-    s.results.clear();
-    s.analyzed = {};
-    projClear();
-    s.lstar = s.linked = 0;
-    s.markersDirty = true;
-    save(layer->m_level, run);
-    return true;
+    return activate(run);
 }
 
 void forgetImport() {

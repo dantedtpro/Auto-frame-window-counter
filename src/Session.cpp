@@ -1,4 +1,5 @@
 #include "Learning.hpp"
+#include "History.hpp"
 #include "Session.hpp"
 #include <Geode/binding/EditorUI.hpp>
 #include <Geode/binding/FMODAudioEngine.hpp>
@@ -74,6 +75,11 @@ void deathReport(bool died,skill::Impact impact) {
     static std::uint64_t serial=0;
     auto attempt=serial=std::max(serial+1,static_cast<std::uint64_t>(
         std::chrono::system_clock::now().time_since_epoch().count()));
+    if(real) for(auto const& r:s.results) {
+        auto const& v=r.personal.samples;
+        if(!v.empty() && v.back().attempt>=attempt && v.back().attempt!=UINT64_MAX)
+            serial=attempt=v.back().attempt+1;
+    }
     std::vector<bool> used(s.results.size(), false);
     double worst = -1;      // momento del fallo mas reciente
     std::string text;
@@ -355,9 +361,10 @@ void stopBusy(char const* msg) {
         pl->m_level->m_attempts = s.attempts;
         pl->m_level->m_jumps = s.jumps;
         pl->m_level->m_clicks = s.clicks;
-        pl->m_isTestMode = s.oldTest;
         pl->m_startPosObject = s.startPos;
+        // Keep the last synthetic reset in test mode too.
         restart();
+        pl->m_isTestMode = s.oldTest;
     } else {
         s.resetting = true;
         stopPlaytest();
@@ -564,12 +571,37 @@ static void launch() {
     if(s.phase==5 || s.phase==6)learningReset();
     ++s.trials;
     s.invalidTiming=false;
+    s.gapTail={};
     if (s.phase == 0 && !fastChecking() && s.probeAt < s.probes.size() &&
         (s.index >= s.macro.inputs.size() || s.probes[s.probeAt].press <= s.macro.inputs[s.index].time))
         s.phase = 7;
     if(s.full && (s.phase==0 || s.phase==1 || s.phase==2 || s.phase==8 || s.phase==10))
         ++s.eta.edgeTrials;
     bool timing = (s.phase == 0 || s.phase == 2) && !fastChecking();
+    // Omitting edges preserves stable order. Copy each retained command
+    // once, without erasing and shifting the remaining macro twice.
+    auto omit=[&](size_t first,size_t second) {
+        auto const& in=s.macro.inputs;
+        s.cache.reusable=s.cache.hit=s.cache.eligible=false;
+        s.cache.insertedCount=0;
+        s.queue.clear();
+        s.queue.reserve(in.size());
+        auto append=[&](size_t a,size_t b){
+            s.queue.insert(s.queue.end(),in.begin()+a,in.begin()+b);
+        };
+        append(0,first);
+        append(first+1,second);
+        if(second<in.size()) append(second+1,in.size());
+    };
+    if(s.phase==1) {
+        s.buffer={};
+        auto release=find(s.index,false);
+        if(release>=find(s.index,true)) release=s.macro.inputs.size();
+        omit(s.index,release);
+        s.trialEnd=deadline();
+        s.settle=s.macro.inputs[release<s.macro.inputs.size()?release:s.index].time;
+        return fastRestart();
+    }
     s.centeredRoute = s.phase == 2 && s.cands[s.counts.size()] == 0;
     if (s.phase == 7) {
         if(!s.retryRoute) s.mapAt=std::chrono::steady_clock::now();
@@ -579,10 +611,7 @@ static void launch() {
         s.cache.reusable=s.cache.hit=s.cache.eligible=false;
         auto const& original=s.macro.inputs;
         if(probe.omit) {
-            s.cache.insertedCount=0;
-            s.queue.assign(original.begin(),original.end());
-            s.queue.erase(s.queue.begin()+probe.other-1);
-            s.queue.erase(s.queue.begin()+probe.omit-1);
+            omit(probe.omit-1,probe.other-1);
             s.trialEnd=probe.until;
             s.settle=probe.release;
             return fastRestart();
@@ -665,12 +694,6 @@ static void launch() {
         } else {
             s.queue[s.index].time = s.buffer.start;
         }
-    }
-    if (s.phase == 1) { // sin este click ni su release
-        s.buffer = {};
-        size_t release = find(s.index, false);
-        if (release < find(s.index, true)) s.queue.erase(s.queue.begin() + release);
-        s.queue.erase(s.queue.begin() + s.index);
     }
     double base = s.index < s.macro.inputs.size() ? s.macro.inputs[s.index].time : 0;
     if (timing) {
@@ -872,7 +895,7 @@ static bool microCandidate() {
     auto& s=state();
     auto const& inputs=s.macro.inputs;
     auto up=opt::neighbor(inputs,s.index,1);
-    if(up>=inputs.size() || inputs[up].down) return false;
+    if(up>=inputs.size() || inputs[up].down || inputs[up].practiceSeam) return false;
     return inputs[up].time-inputs[s.index].time<=1.0000001 || s.results.back().window<=1.;
 }
 
@@ -1244,7 +1267,10 @@ void stepBusy(GJBaseGameLayer* layer) {
             return e.p1==key.p1 && e.button==key.button && e.down==key.down && std::abs(e.time-at)<1.e-7;
         };
         const auto& pending=s.pending[key.p1?0:1];
-        if(std::none_of(s.queue.begin(),s.queue.begin()+std::min(s.next,s.queue.size()),matches) ||
+        auto delivered=s.queue.begin()+std::min(s.next,s.queue.size());
+        auto first=std::lower_bound(s.queue.begin(),delivered,at-1.e-7,
+            [](Input const& e,double time){return e.time<time;});
+        if(std::none_of(first,delivered,matches) ||
            std::any_of(pending.begin(),pending.end(),matches)) s.invalidTiming=true;
     }
     bool initial=s.full && !s.cutRun && (s.phase==5 || s.phase==6 || (s.phase==4 && s.fixing));
@@ -1586,8 +1612,9 @@ matjson::Value analysisJson() {
 void saveResults(GJGameLevel* level) {
     auto& s = state();
     if (s.results.empty() || s.temporary) return;
-    (void) utils::file::writeString(utf(saveDir() / fmt::format("analisis-{}.json", fileKey(level))),
-        analysisJson().dump(matjson::NO_INDENTATION));
+    if(!history::replaceSlot(saveDir() / fmt::format("analisis-{}.json", fileKey(level)),
+        analysisJson().dump(matjson::NO_INDENTATION)))
+        geode::log::warn("Could not update the active analysis. Previous file retained.");
 }
 
 static void finish(GJBaseGameLayer* layer) {
@@ -1742,6 +1769,15 @@ void removeMacro(GJGameLevel* level) {
     std::filesystem::remove(macroPath(level), ec);
 }
 
+static bool matchesSelection(Run const& active,Run const& prior,bool cut) {
+    if(prior.inputs.empty() || prior.inputs.size()>active.inputs.size()) return false;
+    if(!cut && active.inputs.size()!=prior.inputs.size()) return false;
+    return std::equal(prior.inputs.begin(),prior.inputs.end(),active.inputs.begin(),
+        [](Input const& a,Input const& b) {
+            return a.time==b.time && a.button==b.button && a.down==b.down && a.p1==b.p1;
+        });
+}
+
 void loadResults(GJGameLevel* level) {
     auto const& bytes=level->m_levelString;
     state().skillRevision=gaps::nameKey(std::string_view(bytes.data(),bytes.size()))^
@@ -1753,7 +1789,18 @@ void loadResults(GJGameLevel* level) {
     s.last = load(level); // el run guardado sigue disponible
     auto res = utils::file::readJson(utf(saveDir() / fmt::format("analisis-{}.json", fileKey(level))));
     if (!res) { projClear(); return; }
-    parseResults(res.unwrap());
+    auto const& root=res.unwrap();
+    // A new import or solved route can replace the active slot before its
+    // first analysis. Do not revive a previous macro's windows on re-entry.
+    if(s.last.imported && !s.last.inputs.empty() && root["sourceRun"].isObject()) {
+        auto prior=parseRun(root["sourceRun"]);
+        if(!matchesSelection(s.last,prior,root["cutRun"].asBool().unwrapOr(false))) {
+            s.end=s.last.end;
+            projClear();
+            return;
+        }
+    }
+    parseResults(root);
 }
 
 void parseResults(matjson::Value root) {
@@ -1807,9 +1854,13 @@ void parseResults(matjson::Value root) {
         r.move = o["mv"].asDouble().unwrapOr(0);
         r.gain = o["g"].asDouble().unwrapOr(0);
         if(sameRevision)r.personal=skill::Data::decode(o["skill1"].asString().unwrapOr(""));
-        r.habit.n = static_cast<int>(o["n"].asInt().unwrapOr(0));
-        r.habit.sum = o["s"].asDouble().unwrapOr(0);
-        r.habit.sq = o["q"].asDouble().unwrapOr(0);
+        if(sameRevision) {
+            auto n=o["n"].asInt().unwrapOr(0);
+            double sum=o["s"].asDouble().unwrapOr(0),sq=o["q"].asDouble().unwrapOr(0);
+            if(n>0 && n<100000000 && std::isfinite(sum) && std::isfinite(sq) && sq>=0) {
+                r.habit.n=int(n);r.habit.sum=sum;r.habit.sq=sq;
+            }
+        }
         if(r.button<1 || r.button>3 || !std::isfinite(r.time) || r.time<0 || r.time>1.e8 ||
            !std::isfinite(r.window) || !std::isfinite(r.early) || !std::isfinite(r.late) ||
            !std::isfinite(r.x) || !std::isfinite(r.y) || !std::isfinite(r.x2) || !std::isfinite(r.y2)) continue;
@@ -1862,7 +1913,42 @@ matjson::Value runJson(Run const& run) {
 
 void save(GJGameLevel* level, Run const& run) {
     if (run.inputs.empty()) return;
-    (void) utils::file::writeString(utf(macroPath(level)), runJson(run).dump(matjson::NO_INDENTATION));
+    if(!history::replaceSlot(macroPath(level),runJson(run).dump(matjson::NO_INDENTATION)))
+        geode::log::warn("Could not update the active macro. Previous file retained.");
+}
+
+// Keep a byte-for-byte backup of the previous slot before publishing the new one.
+// An activation failure must never invalidate the independent verified export.
+bool selectVerifiedRoute(GJGameLevel* level,Run const& run,std::string const& data) {
+    auto slot=macroPath(level);
+    std::error_code ec;
+    auto old=history::read(slot);
+    if(old!=data) {
+        if(std::filesystem::exists(slot,ec)) {
+            if(old.empty()) return false;
+            auto backup=slot;
+            backup+="."+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())+".bak";
+            if(!history::publish(backup,old)) return false;
+        }
+        if(ec) return false;
+        if(!history::replaceSlot(slot,data)) return false;
+    }
+    auto& s=state();
+    ++s.skillEpoch;
+    s.cur={};
+    s.last=run;
+    s.analysisNotice.clear();
+    s.temporary=s.wantTemporary=false;
+    s.reportedDeath=false;
+    s.cutPercent=-1;
+    s.end=run.end;
+    s.results.clear();
+    s.analyzed={};
+    s.lstar=s.linked=0;
+    s.cutRun=s.mapsOutdated=s.soloPlayback=false;
+    s.markersDirty=true;
+    projClear();
+    return true;
 }
 
 Run load(GJGameLevel* level) {

@@ -15,6 +15,7 @@ decode=re.sub(r'([a-z]+)\["(\w+)"\]\.as\w+\(\)\.unwrapOr\(([^)]+)\)',r'\1.value(
 decode=decode.replace('value("t",0)','value("t",0.)')
 cpp='''#include <bits/stdc++.h>
 #include <nlohmann/json.hpp>
+#include "MacroParse.hpp"
 #include "Pathfinder.hpp"
 #include "RouteDNA.hpp"
 #include "Framegaps.hpp"
@@ -105,6 +106,7 @@ void projClear(){s.gapKey=0;}
 void parseResults(matjson::Value root){s.results.resize(root["results"].size());}
 void saveResults(PlayLayer::Level*){}
 void save(PlayLayer::Level*,Run const&){}
+bool selectVerifiedRoute(PlayLayer::Level*,Run const& run,std::string const&){s.last=run;return true;}
 '''+library+source+''' 
 int main(){
  using namespace afw;
@@ -138,7 +140,12 @@ int main(){
  pl->frozen=true;
  s.tick=240;stepRoute();s.tick=14640;stepRoute();
  assert(!result.empty() && !written && job.lastProblem==14640);
- pl->frozen=false;
+ // A trapped guide must not consume the independent empty seed.
+ result.clear();s.last.inputs={{20,1,true,true},{45,1,true,false}};
+ startRouteSearch(pl);s.tick=240;s.next=2;stepRoute();
+ s.tick=14640;stepRoute();
+ assert(result.empty() && s.queue.empty() && job.trials==2 && !job.qualifying);
+ s.last={};pl->frozen=false;
  result.clear();startRouteSearch(pl);
  job.failures=4095;job.frontier=300;
  s.tick=296;pl->m_gameState.m_isDualMode=true;sampleFlight(pl,s.tick);
@@ -172,6 +179,7 @@ int main(){
  }
  assert(!pl->checkpoints.stored && directLoads==0 && loaded>0);
  assert(full==2 && loaded>0 && written==1 && result.starts_with("Verified"));
+ assert(s.last.completed && s.last.imported && !s.last.inputs.empty());
  assert(s.latestRoute=="./importar/test.afw.json" && std::filesystem::exists(s.latestRoute));
  auto back=parseRun(utils::file::readJson(s.latestRoute.string()).unwrap());
  assert(back.completed && back.end==500 && back.inputs.size()==s.queue.size());
@@ -328,6 +336,7 @@ int main(){
     s.last.inputs.push_back({double(at),1,true,true});
     s.last.inputs.push_back({double(at+20+i%7),1,true,false});
  }
+ auto expectedGuide=s.last.inputs;
  int previousWrites=written, previousStarts=resets, steps=0;
  startRouteSearch(pl);
  while(result.empty() && steps<250000) {
@@ -340,7 +349,7 @@ int main(){
     stepRoute();
  }
  assert(written==previousWrites+1 && s.queue.size()==900 && resets-previousStarts==3602 && job.compared==36201);
- for(size_t i=0;i<s.queue.size();++i) assert(s.queue[i].time==s.last.inputs[i].time && s.queue[i].down==s.last.inputs[i].down);
+ for(size_t i=0;i<s.queue.size();++i) assert(s.queue[i].time==expectedGuide[i].time && s.queue[i].down==expectedGuide[i].down);
  std::cout<<steps<<" updates, "<<resets-previousStarts<<" trials"<<std::endl;
  puts("Section timing reuse and alternate channel passed");
  puts("Separate P1/P2 search and timing, dash, slope, teleport and divergent dual passed");
@@ -422,7 +431,7 @@ int main(){
  pl->a.m_isOnGround=false;pl->a.m_yVelocity=0;
  s.last={};s.analyzed={};
  for(int i=0;i<6;++i){
-    result.clear();
+    result.clear();s.last={};
     int goal=166+11*i,up=231+9*i,prior=written;
     startRouteSearch(pl);
     int count=0;
@@ -442,6 +451,55 @@ int main(){
     assert(written==prior+1 && job.verify==2);
     assert(s.queue[0].time==goal && s.queue[1].time==up);
  }
+ // Deterministic, unseeded gates. The controller never receives the
+ // hidden times. Count the complete verification pair for each export.
+ for(int radius:{2,1}){
+    extremeSetting=radius==1;
+    long long work=0,totalTrials=0;int solved=0;
+    std::mt19937 rng(149);
+    for(int i=0;i<40;++i){
+    result.clear();s.last={};
+    int goal=156+rng()%62,up=goal+12+rng()%65,prior=written;
+    startRouteSearch(pl);
+    int count=0;
+    while(result.empty() && ++count<450000){
+        if(continueRouteSearch())continue;
+        if(job.verify || job.qualifying)for(int j=0;j<4;++j)sampleFlight(pl,s.tick+j);
+        s.tick+=4;
+        while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick)++s.next;
+        if(s.tick==300 && (s.next<2 || std::abs(s.queue[0].time-goal)>radius ||
+              std::abs(s.queue[1].time-up)>radius)){
+            s.dead=true;s.deathTick=s.tick;
+        }
+        if(s.tick>=412)s.completed=true;
+        stepRoute();
+    }
+
+    if(written==prior+1){assert(job.verify==2 && s.queue[0].time==goal && s.queue[1].time==up);++solved;}
+    work+=job.simulated;totalTrials+=job.trials;
+ }
+ assert(solved==40);
+ std::cout<<"Blind gates: radius "<<radius<<" solved "<<solved<<" / 40 trials "<<totalTrials<<" ticks "<<work<<std::endl;
+ }
+ extremeSetting=false;
+ // Delayed collision 181 ticks after the required press. Merely
+ // reaching 144 ticks would accept a centre on the edge of the window.
+ result.clear();s.last={};s.analyzed={};
+ int delayed=written;
+ startRouteSearch(pl);
+ for(int step=0;result.empty() && step<450000;++step) {
+    if(continueRouteSearch())continue;
+    if(job.verify || job.qualifying)for(int j=0;j<4;++j)sampleFlight(pl,s.tick+j);
+    s.tick+=4;
+    while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick)++s.next;
+    if(s.tick==300 && (s.next<2 || std::abs(s.queue[0].time-119)>2 ||
+                         std::abs(s.queue[1].time-210)>2)) {
+        s.dead=true;s.deathTick=300;
+    }
+    if(s.tick==412)s.completed=true;
+    stepRoute();
+ }
+ assert(written==delayed+1 && job.verify==2 && s.queue[0].time==119 && s.queue[1].time==210);
  // Continuous paired windows. The test counts a gate only when the
  // same hold hits both sides. It never supplies the search a macro.
  result.clear();s.last={};s.analyzed={};
@@ -583,24 +641,69 @@ int main(){
  puts("One-tick mismatch recovered only after a fresh pair");
  job.verify=1;job.trace.clear();job.diverged=false;
  sampleFlight(pl,0);sampleFlight(pl,2);assert(job.diverged && job.mismatchTick==2);
+ // An anchor that completes before delivering the shifted input must
+ // be retried from spawn before blaming the guide.
+ result.clear();s.last={};s.analyzed={};startRouteSearch(pl);
+ job.tolerance.begin({100,120});
+ job.planner.current={100,120};checkTiming(pl);
+ job.anchorTick=64;s.tick=90;s.completed=true;s.next=0;
+ stepRoute();
+ assert(!job.anchorTick && job.tolerance.active() && !job.tolerance.variant && !job.repairTick);
+ // A long approach must include an observed obstacle in the horizon.
+ route::Tolerance extended;
+ extended.begin({119,210},true);
+ assert(extended.until()==263);
+ extended.passed=2;
+ extended.begin({119,210},true,{300});
+ assert(extended.index==0 && extended.until()==300);
+ // Additional update commands must not change the terminal sample.
+ result.clear();s.last={};s.analyzed={};startRouteSearch(pl);
+ job.verify=1;job.trace.clear();s.tick=0;captureRouteFinish(pl);
+ assert(job.trace.size()==1);
+ pl->a.m_yVelocity=5;captureRouteFinish(pl);
+ assert(job.trace.size()==1 && !job.diverged);
+ pl->a.m_yVelocity=0;
+ // A later obstacle in the same update must not invalidate the
+ // 144-tick test. A collision ON the inclusive boundary must reject it.
+ for(int delta:{1,0}){
+    result.clear();s.last={};s.analyzed={};startRouteSearch(pl);
+    job.tolerance.begin({100,120});
+    job.planner.current={100,120};checkTiming(pl);
+    s.tick=248;s.next=2;s.dead=true;s.deathTick=244+delta;
+    stepRoute();
+    if(delta)assert(job.tolerance.active() && job.tolerance.variant==1);
+    else assert(!job.tolerance.active() && job.repairTick==100);
+ }
  extremeSetting=false;
- for(bool narrowMode:{false,true})if(std::filesystem::exists("timeline.txt")) {
+ for(bool tightPress:{false,true}) for(bool narrowMode:{false,true})if(std::filesystem::exists("timeline.txt")) {
     extremeSetting=narrowMode;
     // Synthetic timing gate only. No actual level geometry is present.
     result.clear();s.last={};s.analyzed={};
     s.last.imported=true;std::ifstream file("timeline.txt");int atTime;
- while(file>>atTime) s.last.inputs.push_back({double(atTime),1,true,s.last.inputs.size()%2==0});
+ std::ifstream binary("input.gdr",std::ios::binary);
+ std::vector<uint8_t> packet((std::istreambuf_iterator<char>(binary)),{});
+ auto decoded=macro::parse(packet,"kocmoc.gdr");
+ assert(macro::timeline(decoded,0));
+ for(auto const& a:decoded.actions) {
+    assert((file>>atTime) && a.frame==atTime && a.button==1 && !a.p2 && a.down==(s.last.inputs.size()%2==0));
+    s.last.inputs.push_back({a.frame,a.button,!a.p2,a.down});
+ }
  assert(s.last.inputs.size()==488);
+ auto originalGuide=s.last.inputs;
+ auto fixed=route::pressGuide(seed(s.last,false));
+ assert(fixed.size()==488 && route::human(fixed));
+ std::cout<<"Press-preserving guide edges "<<fixed.size()<<std::endl;
  oldWrites=written;
  startRouteSearch(pl);
  frames=0;
  while(result.empty() && ++frames<250000) {
     if(continueRouteSearch())continue;
-    if(job.verify || job.trials==1)for(int j=0;j<4;++j)sampleFlight(pl,s.tick+j);
+    if(job.verify || job.qualifying)for(int j=0;j<4;++j)sampleFlight(pl,s.tick+j);
     s.tick+=4;
     while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick){
        int i=s.next++;
-       if(i>=488 || std::abs(s.queue[i].time-s.last.inputs[i].time)>5 || s.queue[i].down!=s.last.inputs[i].down){s.dead=true;s.deathTick=s.tick;break;}
+       int limit=tightPress?(i%2?8:(narrowMode?1:2)):5;
+       if(i>=488 || std::abs(s.queue[i].time-originalGuide[i].time)>limit || s.queue[i].down!=originalGuide[i].down){s.dead=true;s.deathTick=s.tick;break;}
     }
     if(s.tick>=19400){
        if(s.next==488) s.completed=true;
@@ -608,11 +711,14 @@ int main(){
     }
     stepRoute();
  }
- std::cout<<"GDR timeline mock extreme="<<extremeSetting<<" "<<result<<" trials "<<job.trials<<" ticks "<<job.simulated<<" compared "<<job.compared<<" inputs "<<s.queue.size()<<std::endl;
+ std::cout<<"GDR timeline mock tight="<<tightPress<<" extreme="<<extremeSetting<<" "<<result<<" trials "<<job.trials<<" ticks "<<job.simulated<<" compared "<<job.compared<<" inputs "<<s.queue.size()<<std::endl;
  assert(written==oldWrites+1 && job.verify==2 && s.queue.size()==488);
 
     assert(job.compared==19401);
-    if(narrowMode)assert(job.simulated<371956);
+    for(size_t k=0;k<fixed.size();k+=2)assert(fixed[k]==originalGuide[k].time);
+    if(narrowMode && !tightPress)assert(job.simulated<214956);
+    if(!narrowMode && !tightPress)assert(job.simulated<371956);
+    if(tightPress)for(size_t k=0;k<fixed.size();k+=2)assert(s.queue[k].time==originalGuide[k].time);
 
  }
 
@@ -621,6 +727,7 @@ int main(){
 with tempfile.TemporaryDirectory() as d:
     if source_file:=os.environ.get("AFWC_KOCMOC_GDR"):
         import msgpack
+        (Path(d)/"input.gdr").write_bytes(Path(source_file).read_bytes())
         run=msgpack.unpackb(Path(source_file).read_bytes())
         inputs=run["inputs"]
         assert len(inputs)==488 and run["framerate"]==240

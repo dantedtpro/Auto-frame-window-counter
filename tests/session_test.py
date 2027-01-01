@@ -35,7 +35,7 @@ int measureLimit(){return 12;}
 using cocos2d::CCPoint;
 template<class T> using Ref=T*;
 struct PlayerObject {
-    double m_yVelocity=0;
+    double m_yVelocity=0,m_gravity=1,m_playerSpeed=1;
     bool m_isUpsideDown=false,m_isShip=false,m_isDart=false,m_isRobot=false,m_isSwing=false,
          m_isBird=false,m_isBall=false,m_isSpider=false,m_isOnGround=false,m_jumpBuffered=false;
     bool m_isDashing=false,m_wasTeleported=false,m_isOnSlope=false,m_wasOnSlope=false;
@@ -103,7 +103,7 @@ int main(int argc,char**){
  fastSetting=s.libraryRun;
  if(s.libraryRun) s.profile="Max";
  if(argc==4)s.profile="Deep";
- bool retried=false;
+ bool retried=false,verifiedLocal=false;
  for(int i=0;i<450;++i) {
   if(s.libraryRun) s.prior.push_back({100.+80*i,1,true,true,9,""});
   s.macro.inputs.push_back({100.+80*i,1,true,true});
@@ -121,6 +121,15 @@ int main(int argc,char**){
   assert(s.trials<100000 && s.trialEnd>0);
   if(s.cache.hit){if(s.phase==2 && s.search->offset==0)++notes; ++hits;stepBusy(nullptr);continue;}
   if(!optimize){s.cache.eligible=false;s.referenceThrough=-1;}
+  if(optimize && !verifiedLocal && f.nearWindow.replay) {
+    ++s.tick;
+    activeLayer()->m_player1->m_gravity=2;
+    fastTick();assert(s.retryRoute);
+    activeLayer()->m_player1->m_gravity=1;
+    verifiedLocal=true;stepBusy(nullptr);
+    assert(!s.retryRoute && !f.nearWindow.replay);
+    continue;
+  }
   if(s.phase==2 && f.branch.replay) ++local;
   if(optimize && !retried && s.phase==2 && f.branch.replay) {
     // An inconsistent local checkpoint must force a fresh simulation.
@@ -182,7 +191,7 @@ int main(int argc,char**){
   }
   stepBusy(nullptr);
  }
- assert(retried==optimize);
+ assert(retried==optimize && verifiedLocal==optimize);
  assert(s.results.size()==450 && notes==449*7 && paths>0);
  assert(s.eta.map.samples==size_t(paths) && s.eta.press.samples==450 && !s.eta.release.samples);
  assert(s.macro.inputs.size()==900);
@@ -298,6 +307,35 @@ int main(int argc,char**){
  s.gapKey=41;s.gapGeneration=42;s.mapsOutdated=true;
  s.swapMap(s.parked);assert(!s.gapKey && !s.gapGeneration && !s.mapsOutdated);
  s.swapMap(s.parked);assert(s.gapKey==41 && s.mapsOutdated);
+ // Interleaved quarter-tick holds. Moving P1 must never retime P2,
+ // cross a neighbouring press, or merge two taps on the same channel.
+ for(std::string profile:{"Fast","Normal","Max","Deep"}) {
+    s=State{};s.mode=Mode::Analyze;s.profile=profile;s.macro.end=250;
+    for(int i=0;i<40;++i) {
+        double t=100.+i*.5;
+        s.macro.inputs.push_back({t,1,i%2==0,true});
+        s.macro.inputs.push_back({t+.25,1,i%2==0,false});
+    }
+    fastClear();s.div=16;s.index=40;makeSearch(s.index);
+    assert(s.search->lo==-11 && s.search->hi==15);
+    for(int offset=-11;offset<=15;++offset) {
+        s.search->offset=offset;launch();
+        // Last subdivision leaves no legal release before the next P1 press.
+        if(offset==15){assert(s.invalidTiming && s.cache.hit);continue;}
+        assert(!s.invalidTiming && s.queue.size()==80);
+        double last[2]={}; int p2=2;
+        for(auto const& e:s.queue) {
+            assert(e.time>last[e.p1]);last[e.p1]=e.time;
+            if(!e.p1) {
+                assert(e.time==s.macro.inputs[p2].time && e.down==s.macro.inputs[p2].down);
+                p2+=e.down?1:3;
+            }
+        }
+    }
+    s.phase=1;launch();
+    assert(s.queue.size()==78 && s.queue[40].time==110.5 && !s.queue[40].p1);
+ }
+ puts("Interleaved P1/P2 fractional spam passed on all four profiles");
  // Deep uses the next press on this channel even when P2 presses
  // at the original tick. Test custom margins and short fixed horizons.
  s=State{};
