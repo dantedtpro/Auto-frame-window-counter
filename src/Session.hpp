@@ -248,6 +248,7 @@ struct State {
     // Archive replay temporarily owns the visible report. The quit hook
     // saves the level slot after stopBusy, so restore it before returning.
     struct Archive {
+        Archive() {} // Explicit constructor for Clang with MSVC optional traits.
         MapSlot map;
         Run last,analyzed,macro;
         std::vector<Result> results;

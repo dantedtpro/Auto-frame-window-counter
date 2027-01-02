@@ -55,7 +55,7 @@ int main(){
     afw::State s;
     s.last.end=55;s.macro.end=12;s.analyzed.end=40;s.cutRun=true;
     s.gapKey=77;s.gapGeneration=99;s.mapsOutdated=true;s.lstar=4;
-    s.archive.emplace();s.exchangeArchive();
+    s.archive.emplace(afw::State::Archive{});s.exchangeArchive();
     assert(!s.last.end && !s.gapKey && !s.mapsOutdated);
     s.last.end=110;s.gapKey=777;s.lstar=20;
     s.restoreArchive();s.restoreArchive();

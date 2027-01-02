@@ -698,7 +698,7 @@ class MenuPopup : public Popup {
     static bool stageReplay(std::filesystem::path const& path){
         auto& s=state();
         if(busy() || s.archive)return false;
-        s.archive.emplace();
+        s.archive.emplace(State::Archive{});
         s.exchangeArchive();
         if(useAnalysis(path,false))return true;
         s.restoreArchive();
