@@ -24,6 +24,7 @@ Events solve() {
     assert(false);return {};
 }
 int main(){
+    assert(human({10,20,60,85,110,125,160,190,210,218,260,285}));
     assert(!human({1,6}));
     assert(!human({3,11,22}));
     assert(human({1,12,23,34,48,62}));

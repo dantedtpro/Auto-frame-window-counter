@@ -307,8 +307,10 @@ void stopBusy(char const* msg) {
     auto& s = state();
     if (!busy()) return;
     if(s.mode==Mode::Analyze && s.phase==routePhase &&
-       (!msg || std::string_view(msg)=="Cancelled" || std::string_view(msg)=="Stopped"))
+       (!msg || std::string_view(msg)=="Cancelled" || std::string_view(msg)=="Stopped")) {
+        geode::log::info("Pathfinder cancelled at tick {}. {}",s.tick,routeStatus());
         msg="Pathfinder cancelled. Nothing saved.";
+    }
     if(s.soloPlayback) {
         s.swapMap(s.solo);
         s.soloPlayback=false;

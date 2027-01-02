@@ -19,6 +19,7 @@ cpp='''#include <bits/stdc++.h>
 #include "Pathfinder.hpp"
 #include "RouteDNA.hpp"
 #include "Framegaps.hpp"
+namespace geode::log {template<class... T> void info(const char*,T const&...) {} template<class... T> void warn(const char*,T const&...) {}}
 namespace afw {
 '''+h[h.index("struct Input"):h.index("struct Result")]+'''
 struct Result {double time,early,late;bool p1,down,stale;std::string tag;bool valid()const{return true;}};
@@ -145,6 +146,13 @@ int main(){
  startRouteSearch(pl);s.tick=240;s.next=2;stepRoute();
  s.tick=14640;stepRoute();
  assert(result.empty() && s.queue.empty() && job.trials==2 && !job.qualifying);
+ result.clear();pl->l.m_twoPlayerMode=true;
+ s.last.inputs.push_back({50,1,false,true});
+ s.last.inputs.push_back({75,1,false,false});
+ startRouteSearch(pl);s.tick=240;s.next=s.queue.size();stepRoute();
+ s.tick=14640;stepRoute();
+ assert(result.empty() && job.blankDualTried && s.queue.empty() && !job.qualifying);
+ pl->l.m_twoPlayerMode=false;
  s.last={};pl->frozen=false;
  result.clear();startRouteSearch(pl);
  job.failures=4095;job.frontier=300;
@@ -674,6 +682,47 @@ int main(){
     if(delta)assert(job.tolerance.active() && job.tolerance.variant==1);
     else assert(!job.tolerance.active() && job.repairTick==100);
  }
+ // Retain every downstream input after a one-tick error in a real guide
+ // shape. Fail the first pulse, accept a repaired center and its two sides.
+ result.clear();s.last={};s.analyzed={};s.last.imported=true;
+ s.last.inputs={{100,1,true,true},{140,1,true,false},{308,1,true,true},{363,1,true,false}};
+ oldWrites=written;extremeSetting=true;startRouteSearch(pl);
+ bool repaired=false;
+ for(int i=0;i<10000 && result.empty();++i) {
+    if(continueRouteSearch())continue;
+    if(job.qualifying || job.verify)for(int j=0;j<4;++j)sampleFlight(pl,s.tick+j);
+    if(job.repairing) {
+       repaired=true;
+       assert(s.queue.size()==4 && s.queue[2].time==308 && s.queue[3].time==363);
+    }
+    s.tick+=4;
+    while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick)++s.next;
+    if(s.tick==120 && (s.queue.empty() || std::abs(s.queue[0].time-102)>1)){
+        s.dead=true;s.deathTick=120;
+    }
+    if(s.tick==500)s.completed=true;
+    stepRoute();
+ }
+ assert(repaired && written==oldWrites+1 && s.queue[0].time==102 && s.queue[3].time==363);
+ // Compromised records never renumber the following clean press.
+ auto dirty=s.last;
+ dirty.inputs.insert(dirty.inputs.begin()+1,Input{110,1,true,true});
+ assert(seed(dirty,false)==route::Events({102,140,308,363}));
+ // Diagnostic lane, input, phase and motion fields.
+ job.verify=2;job.trace={{0,false,Motion{},Motion{}}};job.compared=0;job.diverged=false;
+ sampleFlight(pl,0);assert(job.diverged && job.mismatch.contains("gravity"));
+ job.problem("Verification replay diverged",320);
+ assert(diagnosis().contains("Verification 2") && diagnosis().contains("P1 #2 press"));
+ // A repaired independent lane must restore the original partner.
+ clearRoute();job.independent=true;job.planner.current={90,130,270,300};
+ job.partner.current={40,75,289,321};job.select(true);
+ scheduleRepair(0,1);
+ job.partner.current={21,30};nextRoute(pl);
+ assert(job.repairing && job.second && job.partner.current==route::Events({90,130,270,300}));
+ assert(job.planner.current==route::Events({41,75,289,321}));
+ clearRoute();job.independent=job.extreme=true;job.pairTick=240;
+ assert(job.pairedInput() && (240-job.planner.current[0])%3==2 && (240-job.partner.current[0])%3==2);
+ puts("Local repair with retained suffix, dual partner and trace diagnostics passed");
  extremeSetting=false;
  for(bool tightPress:{false,true}) for(bool narrowMode:{false,true})if(std::filesystem::exists("timeline.txt")) {
     extremeSetting=narrowMode;

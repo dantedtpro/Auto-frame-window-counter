@@ -38,12 +38,19 @@ class MenuPopup : public Popup {
     std::string m_query, m_inUse;
     CCNode* m_rows = nullptr;
     size_t m_macroPage = 0, m_optPage = 0, m_clickPage = 0;
-    size_t m_analysisPage = 0;
+    size_t m_analysisPage = 0, m_bandPage=0, m_optRow=0;
+    bool m_tools=false, m_pending=false, m_closed=false;
+    std::string m_destination;
+    void divider(float y) {
+        auto line=CCLayerColor::create({255,255,255,42},304.f,1.f);
+        line->setPosition({128.f,y});
+        m_page->addChild(line);
+    }
 
     CCMenuItemSpriteExtra* button(CCMenu* menu, std::string const& text, CCPoint pos, float maxWidth,
                                   geode::Function<void()> action, char const* texture = "GJ_button_01.png") {
         auto sprite = ButtonSprite::create(text.c_str(), "bigFont.fnt", texture, 0.8f);
-        sprite->setScale(std::min(0.6f, maxWidth / sprite->getContentWidth()));
+        sprite->setScale(std::min({0.60f, maxWidth / sprite->getContentWidth(), 21.f / sprite->getContentHeight()}));
         auto item = CCMenuItemExt::createSpriteExtra(sprite, [action = std::move(action)](auto) mutable { action(); });
         item->setPosition(pos);
         menu->addChild(item);
@@ -63,6 +70,9 @@ class MenuPopup : public Popup {
 
     bool init(geode::Function<void()> resume) {
         if (!Popup::init(460.f, 290.f, "GJ_square01.png")) return false;
+        auto win=CCDirector::get()->getWinSize();
+        float fit=std::min({1.f,(win.width-24.f)/460.f,(win.height-22.f)/290.f});
+        if(fit<1.f && fit>0.f) m_mainLayer->setScale(fit);
         m_resume = std::move(resume);
         this->setTitle("Auto Frame Window");
         if (auto logo = CCSprite::create("afw-button.png"_spr)) {
@@ -88,19 +98,26 @@ class MenuPopup : public Popup {
         m_tabs->removeAllChildren();
         char const* names[] = {"Home", "Macros", "Analysis", "Clicks", "Heatmap", "Train", "Bands", "Modes", "Options"};
         for (int i=0;i<9;++i) {
-            nativeButton(m_tabs,names[i],58.f,232.f-i*26.f,89.f,23.f,
-                [this,i]{s_tab=i; m_categories=true; later();},
+            nativeButton(m_tabs,names[i],58.f,232.f-i*26.f,86.f,20.f,
+                [this,i]{s_tab=i; m_tools=false; m_categories=true; m_destination.clear(); later();},
                 i==s_tab?"GJ_button_01.png":"GJ_button_04.png",.35f);
         }
     }
 
     // rebuild next frame, so a button is never deleted while it runs
     void later() {
-        Loader::get()->queueInMainThread([self = Ref(this)] { self->drawTabs(); self->rebuild(); });
+        if(m_closed || m_pending)return;
+        m_pending=true;
+        Loader::get()->queueInMainThread([self = Ref(this)] {
+            self->m_pending=false;
+            if(self->m_closed || !self->getParent())return;
+            self->drawTabs();self->rebuild();
+        });
     }
 
     void rebuild() {
         if(s_tab!=5){cancelModel();m_model.reset();m_view=0;m_probPage=0;}
+        m_rows=nullptr;
         if (m_page) m_page->removeFromParent();
         m_page = CCNode::create();
         m_mainLayer->addChild(m_page, 2);
@@ -161,7 +178,7 @@ class MenuPopup : public Popup {
             if (t>=0 && t<tiers()) ++counts[t];
             if (!r.down) continue;
             ++clicks;
-            if (r.window<=limit) ++perfects;
+            if (r.tag!="+" && r.window<=limit) ++perfects;
             if (!hardest || r.window<hardest) hardest=r.window;
         }
         auto name = layer ? std::string(layer->m_level->m_levelName) : std::string();
@@ -182,26 +199,34 @@ class MenuPopup : public Popup {
                 {CX,198},.38f,white,300);
             label("Frame windows will appear here.",{CX,179},.31f,gold);
         }
-        nativeButton(m_menu,resume?"Continue":"Analyze",204,139,139,34,[this]{run(toggleAnalysis);},green,.53f);
-        nativeButton(m_menu,"Replay",356,139,139,34,[this]{run(togglePlayback);},green,.53f);
-        nativeButton(m_menu,editor?"Update windows":"Play Frame Gaps",204,100,139,30,[this]{
-            if(inEditor()) run(reanalyze); else run(framegapsReplay);
-        },blue,.42f);
-        nativeButton(m_menu,editor?"Undo repair":"Pathfinder",356,100,139,30,[this]{
-            if(inEditor()) restoreMacro(); else run(pathfinder);
-        },blue,.42f);
-        nativeButton(m_menu,editor?"Clicks":"Optimize",179,65,94,25,[this]{
-            if(inEditor()) {s_tab=3;later();} else run(optimizeMacro);
-        },brown,.34f);
-        nativeButton(m_menu,"Report",280,65,94,25,[]{exportReport();},brown,.34f);
-        nativeButton(m_menu,editor?"Bands":"Record video",381,65,94,25,[this]{
-            if(inEditor()) {s_tab=6;later();} else run(recordVideo);
-        },brown,.34f);
-        if(!editor) nativeButton(m_menu,"Analyze gaps only",179,33,94,24,[this]{run(analyzeGaps);},blue,.255f);
-        nativeButton(m_menu,editor?"Macros":"Quick check",editor?204:280,33,editor?139:94,24,[this]{
-            if(inEditor()) {s_tab=1;later();} else run(quickAnalysis);
-        },brown,.32f);
-        nativeButton(m_menu,"Mod settings",editor?356:381,33,editor?139:94,24,[]{openSettingsPopup(Mod::get());},brown,.32f);
+        divider(152);
+        if(!m_tools) {
+            nativeButton(m_menu,resume?"Continue":"Analyze",202,128,142,30,[this]{run(toggleAnalysis);},green,.47f);
+            nativeButton(m_menu,"Replay",358,128,142,30,[this]{run(togglePlayback);},blue,.46f);
+            nativeButton(m_menu,editor?"Update windows":"Analyze gaps only",202,88,142,27,[this]{
+                if(inEditor()) run(reanalyze); else run(analyzeGaps);
+            },blue,.36f);
+            nativeButton(m_menu,editor?"Clicks":"Play Frame Gaps",358,88,142,27,[this]{
+                if(inEditor()){s_tab=3;later();} else run(framegapsReplay);
+            },blue,.36f);
+            divider(65);
+            nativeButton(m_menu,editor?"Undo repair":"Pathfinder",202,41,142,26,[this]{
+                if(inEditor()) restoreMacro(); else run(pathfinder);
+            },editor?"GJ_button_06.png":brown,.40f);
+            nativeButton(m_menu,"More tools",358,41,142,26,[this]{m_tools=true;later();},blue,.38f);
+        } else {
+            nativeButton(m_menu,editor?"Macros":"Quick check",202,128,142,27,[this]{
+                if(inEditor()){s_tab=1;later();} else run(quickAnalysis);
+            },blue,.4f);
+            nativeButton(m_menu,editor?"Bands":"Optimize",358,128,142,27,[this]{
+                if(inEditor()){s_tab=6;later();} else run(optimizeMacro);
+            },brown,.4f);
+            nativeButton(m_menu,"Export report",202,88,142,27,[]{exportReport();},blue,.38f);
+            if(!editor)nativeButton(m_menu,"Record video",358,88,142,27,[this]{run(recordVideo);},blue,.38f);
+            divider(65);
+            nativeButton(m_menu,"Back",202,41,142,26,[this]{m_tools=false;later();},blue,.4f);
+            nativeButton(m_menu,"Mod settings",358,41,142,26,[]{openSettingsPopup(Mod::get());},blue,.38f);
+        }
     }
 
     void refreshMacros() {
@@ -212,7 +237,7 @@ class MenuPopup : public Popup {
             self->m_macros = std::move(found);
             self->m_scanned = true;
             self->m_scanning = false;
-            if (s_tab == 1 && self->getParent()) self->rebuild();
+            if (!self->m_closed && s_tab == 1 && self->getParent()) self->later();
         });
     }
 
@@ -226,7 +251,7 @@ class MenuPopup : public Popup {
             m_query = text;
             m_macroPage = 0;
             // solo las filas: el buscador no se reconstruye mientras escribis
-            Loader::get()->queueInMainThread([self = Ref(this)] { if (s_tab == 1) self->drawRows(); });
+            Loader::get()->queueInMainThread([self = Ref(this)] { if (!self->m_closed && self->m_rows && s_tab == 1) self->drawRows(); });
         });
         m_page->addChild(input, 3);
         m_rows = nullptr;
@@ -254,9 +279,10 @@ class MenuPopup : public Popup {
             for (auto& c : v) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
             return v;
         };
+        auto query=lower(m_query);
         std::vector<size_t> shown;
         for (size_t i = 0; i < m_macros.size(); ++i)
-            if (lower(m_macros[i].name + " " + m_macros[i].source).find(lower(m_query)) != std::string::npos) shown.push_back(i);
+            if (lower(m_macros[i].name + " " + m_macros[i].source).find(query) != std::string::npos) shown.push_back(i);
         size_t pages = std::max<size_t>(1, (shown.size() + MACRO_ROWS - 1) / MACRO_ROWS);
         m_macroPage = std::min(m_macroPage, pages - 1);
         for (size_t row = 0; row < MACRO_ROWS && m_macroPage * MACRO_ROWS + row < shown.size(); ++row) {
@@ -289,7 +315,7 @@ class MenuPopup : public Popup {
         text(fmt::format("{}/{}", m_macroPage + 1, pages), {204.f, 27.f}, 0.32f, {255,255,255}, 30.f);
         button(menu, ">", {248.f, 27.f}, 22.f, [this] { ++m_macroPage; later(); });
         button(menu, "Refresh", {292.f, 27.f}, 48.f, [this] { refreshMacros(); later(); }, "GJ_button_04.png");
-        button(menu, "Mine", {344.f, 27.f}, 40.f, [this] { forgetImport(); m_inUse.clear(); later(); }, "GJ_button_04.png");
+        button(menu, "Unload", {344.f, 27.f}, 44.f, [this] { forgetImport(); m_inUse.clear(); later(); }, "GJ_button_06.png");
         button(menu, "Analyze", {408.f, 27.f}, 70.f, [this] {
             if (m_inUse.empty()) return Notification::create("Load a macro first", NotificationIcon::Info)->show();
             run(toggleAnalysis);
@@ -380,6 +406,7 @@ class MenuPopup : public Popup {
         this->unscheduleUpdate();
     }
     void onExit() override {
+        m_closed=true;
         cancelModel();
         Popup::onExit();
     }
@@ -505,7 +532,7 @@ class MenuPopup : public Popup {
         if(!m_model) {
             if(!m_task)startModel();
             label("Sampling timing patterns...",{CX,144.f},.39f);
-            button(m_menu,"Cancel",{CX,98.f},84.f,[this]{cancelModel();s_tab=0;later();});
+            button(m_menu,"Cancel",{CX,98.f},84.f,[this]{cancelModel();s_tab=0;later();},"GJ_button_06.png");
             return;
         }
         auto& r=*m_model;
@@ -641,18 +668,24 @@ class MenuPopup : public Popup {
     void analyses() {
         auto list = listAnalyses();
         if (list.empty()) return (void) label("Finished analyses show up here", {CX, 135.f}, 0.45f);
-        constexpr size_t ROWS = 5;
+        constexpr size_t ROWS = 4;
         size_t pages = (list.size() + ROWS - 1) / ROWS;
         m_analysisPage = std::min(m_analysisPage, pages - 1);
-        auto mode=Mod::get()->getSettingValue<std::string>("precision");
-        label("Saved analyses", {122.f,238.f},.43f,{255,219,130},150.f,0.f);
-        label("Reanalyze with", {358.f,238.f},.35f,{255,219,130},160.f);
-        label(inEditor() ? "For Frame Gaps, reanalyze in play mode" :
-            "Reanalyzing rebuilds Frame Gaps and saves a new copy", {CX,53.f},.28f,{245,235,215});
+        if(m_destination.empty())m_destination=Mod::get()->getSettingValue<std::string>("precision");
+        label("Reanalyze in",{124,232},.31f,{255,219,130},78,0);
+        int k=0;
+        for(std::string dest:{"Fast","Normal","Max","Deep"}) {
+            nativeButton(m_menu,dest,233.f+58*k++,232,52,21,[this,dest]{
+                m_destination=dest;later();
+            },dest==m_destination?"GJ_button_01.png":"GJ_button_04.png",.31f);
+        }
+        divider(214);
+        label(inEditor()?"Open in play mode to rebuild Frame Gaps":"Reanalyze saves a new copy",
+            {CX,54},.3f,{245,235,215});
         for (size_t row=0;row<ROWS && m_analysisPage*ROWS+row<list.size();++row) {
             auto path=list[m_analysisPage*ROWS+row];
             auto name=utf(path.stem());
-            float y=207.f-row*31.f;
+            float y=193.f-row*37.f;
             auto cut=name.rfind(" - ");
             if(cut==std::string::npos) cut=name.rfind(' ');
             auto title=cut==std::string::npos?name:name.substr(0,cut);
@@ -665,27 +698,22 @@ class MenuPopup : public Popup {
                     detail=stamp;
                 }
             }
-            label(title,{121.f,y+5.f},.32f,{255,255,255},99.f,0.f);
-            label(detail,{121.f,y-6.f},.23f,{229,215,195},99.f,0.f);
-            button(m_menu,"Load",{243.f,y},37.f,[this,path] {
+            label(title,{126.f,y+6.f},.33f,{255,255,255},153.f,0.f);
+            label(detail,{126.f,y-7.f},.25f,{229,215,195},153.f,0.f);
+            button(m_menu,"Load",{312.f,y},44.f,[this,path] {
                 if(!useAnalysis(path)) return (void)Notification::create("Invalid analysis",NotificationIcon::Error)->show();
                 s_tab=3;
                 later();
             },"GJ_button_02.png");
-            float x=285.f;
-            for(std::string dest:{"Fast","Normal","Max","Deep"}) {
-                float width=dest=="Normal"?50.f:39.f;
-                button(m_menu,dest,{x,y},width,[this,path,dest] {
+            button(m_menu,"Reanalyze",{390.f,y},86.f,[this,path] {
                     if(auto pl=PlayLayer::get();pl && pl->m_isPracticeMode)
                         return (void)Notification::create("Leave practice mode first",NotificationIcon::Info)->show();
                     if(!useAnalysis(path)) return (void)Notification::create("Missing or invalid macro",NotificationIcon::Error)->show();
-                    selectPrecision(dest);
+                    selectPrecision(m_destination);
                     state().requestLibrary=true;
                     run(toggleAnalysis);
                     state().requestLibrary=false;
-                },dest==mode?"GJ_button_01.png":"GJ_button_04.png");
-                x+=dest=="Fast" || dest=="Normal"?49.f:42.f;
-            }
+                },"GJ_button_01.png");
         }
         button(m_menu, "<", {240.f, 28.f}, 26.f, [this] { if (m_analysisPage) --m_analysisPage; later(); });
         label(fmt::format("{}/{}", m_analysisPage + 1, pages), {CX, 28.f}, 0.32f);
@@ -700,8 +728,11 @@ class MenuPopup : public Popup {
         label("From", {260.f, 240.f}, 0.3f);
         label("To", {340.f, 240.f}, 0.3f);
         label("Show", {385.f, 240.f}, 0.3f);
-        for (int i = 0; i < std::min(tiers(), 12); ++i) {
-            float y = 224.f - i * 16.f;
+        m_bandPage=tiers()>6?std::min<size_t>(1,m_bandPage):0;
+        int start=int(m_bandPage)*6;
+        divider(226);
+        for (int i=start; i<std::min(tiers(),start+6); ++i) {
+            float y=207.f-(i-start)*28.f;
             auto swatch = CCLayerColor::create({bands()[i].color.r, bands()[i].color.g, bands()[i].color.b, 255}, 22.f, 13.f);
             auto pick = CCMenuItemExt::createSpriteExtra(swatch, [this, i](auto) {
                 auto popup = ColorPickPopup::create(bands()[i].color);
@@ -729,6 +760,7 @@ class MenuPopup : public Popup {
                 float x = side ? 340.f : 260.f;
                 auto value = side ? bands()[i].hi : bands()[i].lo;
                 auto move = [this, i, side](double d) {
+                    if(i>=tiers())return;
                     auto& v = side ? bands()[i].hi : bands()[i].lo;
                     v = std::clamp((v >= 999 ? 13.0 : v) + d, 0.0, 999.0);
                     changed();
@@ -737,18 +769,24 @@ class MenuPopup : public Popup {
                 label(value >= 999 ? std::string("max") : fmt::format("{:g}", value), {x, y}, 0.32f, tierColor(i), 30.f);
                 button(m_menu, "+", {x + 26.f, y}, 13.f, [move] { move(0.5); });
             }
-            button(m_menu, bands()[i].on ? "On" : "Off", {385.f, y}, 30.f, [this, i] { bands()[i].on = !bands()[i].on; changed(); },
+            button(m_menu, bands()[i].on ? "On" : "Off", {385.f, y}, 30.f, [this, i] { if(i>=tiers())return; bands()[i].on = !bands()[i].on; changed(); },
                 bands()[i].on ? "GJ_button_01.png" : "GJ_button_06.png");
             button(m_menu, "X", {430.f, y}, 16.f, [this, i] {
-                if (tiers() > 1) bands().erase(bands().begin() + i);
+                if (tiers() > 1 && i<tiers()) bands().erase(bands().begin() + i);
                 changed();
             }, "GJ_button_06.png");
         }
-        button(m_menu, "Add band", {220.f, 24.f}, 80.f, [this] {
-            if (tiers() < 12) bands().push_back({12, 14, {255,255,255}, true, ""});
-            changed();
+        divider(48);
+        if(tiers()>6) {
+            button(m_menu,"<",{139,29},22,[this]{m_bandPage=0;later();});
+            label(m_bandPage?"2/2":"1/2",{175,29},.32f);
+            button(m_menu,">",{210,29},22,[this]{m_bandPage=1;later();});
+        }
+        if(tiers()<12) button(m_menu,"Add band",{282,29},78,[this]{
+            if(tiers()<12)bands().push_back({12,14,{255,255,255},true,""});
+            m_bandPage=tiers()>6;changed();
         });
-        button(m_menu, "Reset", {340.f, 24.f}, 70.f, [this] { resetBands(); changed(); }, "GJ_button_04.png");
+        button(m_menu,"Reset",{397,29},68,[this]{resetBands();changed();},"GJ_button_06.png");
     }
 
     void change(Opt const& o, int dir) {
@@ -788,7 +826,7 @@ class MenuPopup : public Popup {
                 float x = k % 2 == 0 ? 199.f : 361.f;
                 float y = 205.f - 31.f * static_cast<float>(k / 2);
                 button(m_menu, OPTIONS[sections[k]].section, {x,y}, 150.f, [this,k] {
-                    m_optPage = k;
+                    m_optPage = k; m_optRow=0;
                     m_categories = false;
                     later();
                 }, k < 4 ? "GJ_button_01.png" : "GJ_button_04.png");
@@ -797,11 +835,18 @@ class MenuPopup : public Popup {
             return;
         }
         m_optPage = std::min(m_optPage, pages - 1);
-        label(OPTIONS[sections[m_optPage]].section, {CX,235.f}, .42f, {255,225,125});
-        for (size_t i = sections[m_optPage]; i < sections[m_optPage+1]; ++i) {
-            Opt const& o = OPTIONS[i];
-            float y = 207.f - static_cast<float>(i - sections[m_optPage]) * 24.f;
-            label(o.label, {120.f, y}, 0.33f, {255,255,255}, 170.f, 0.f);
+        constexpr size_t rows=5;
+        auto count=(sections[m_optPage+1]-sections[m_optPage]+rows-1)/rows;
+        m_optRow=std::min(m_optRow,count-1);
+        auto first=sections[m_optPage]+m_optRow*rows;
+        auto heading=std::string(OPTIONS[sections[m_optPage]].section);
+        if(count>1)heading+=fmt::format("   {}/{}",m_optRow+1,count);
+        label(heading,{CX,235},.42f,{255,225,125});
+        divider(219);
+        for(size_t i=first;i<std::min(first+rows,sections[m_optPage+1]);++i) {
+            Opt const& o=OPTIONS[i];
+            float y=198.f-static_cast<float>(i-first)*32.f;
+            label(o.label, {126.f, y}, 0.34f, {255,255,255}, 187.f, 0.f);
             button(m_menu, "!", {432.f, y}, 20.f, [&o] { FLAlertLayer::create(o.label, o.help, "OK")->show(); },
                 "GJ_button_02.png");
             if (o.type == 'b') {
@@ -823,9 +868,17 @@ class MenuPopup : public Popup {
                 button(m_menu, "+", {405.f, y}, 20.f, [this, &o] { change(o, 1); });
             }
         }
-        button(m_menu, "<", {193.f, 28.f}, 30.f, [this, pages] { m_optPage = (m_optPage + pages - 1) % pages; later(); });
+        divider(49);
+        button(m_menu,"<",{193,29},30,[this,pages,sections] {
+            if(m_optRow) --m_optRow;
+            else {
+                m_optPage=(m_optPage+pages-1)%pages;
+                m_optRow=(sections[m_optPage+1]-sections[m_optPage]-1)/5;
+            }
+            later();
+        });
         button(m_menu, "Categories", {CX, 28.f}, 86.f, [this] { m_categories = true; later(); }, "GJ_button_04.png");
-        button(m_menu, ">", {367.f, 28.f}, 30.f, [this, pages] { m_optPage = (m_optPage + 1) % pages; later(); });
+        button(m_menu, ">", {367.f, 28.f}, 30.f, [this,pages,count] { if(++m_optRow==count){m_optRow=0;m_optPage=(m_optPage+1)%pages;} later(); });
     }
 
 public:
@@ -840,7 +893,7 @@ public:
 } // namespace
 
 void openMenu(geode::Function<void()> resume) {
-    MenuPopup::create(std::move(resume))->show();
+    if(auto menu=MenuPopup::create(std::move(resume)))menu->show();
 }
 
 } // namespace afw

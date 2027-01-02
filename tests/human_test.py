@@ -50,7 +50,7 @@ struct Pt{float x,y;};
 struct Menu:Popup {
  void changed(){abort();} // Bands callback also present in the real popup.
  float CX=280;
- bool m_byDifficulty=false;
+ bool m_byDifficulty=false,m_closed=false;
  int m_menu=0;
  void label(std::string text,Pt,float,std::array<int,3> c={},float w=0,float a=0){labels.push_back(text);}
  std::vector<std::string> labels;
@@ -105,7 +105,7 @@ int main(){
     ui.update(.016f);std::this_thread::sleep_for(std::chrono::milliseconds(1));
  }
  assert(ui.m_model && !ui.m_model->complete && !ui.m_model->all.enough());
- ui.onExit();
+ ui.onExit();assert(ui.m_closed);
 }
 '''
 with tempfile.TemporaryDirectory() as d:

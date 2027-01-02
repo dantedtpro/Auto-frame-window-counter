@@ -86,7 +86,17 @@ inline bool humanSuffix(Events const& e,std::size_t common) {
             int diff=(e[i]-e[i-2])-(e[i-2]-e[i-4]);
             cadence=std::abs(diff)<=1 ? cadence+1 : 0;
         }
-        if(repeated>=6 || cadence>=4) return false;
+        if(repeated>=6) return false;
+        // A regular beat with visibly different holds is not itself a
+        // repeated input pattern. Keep the density and cycle tests above.
+        if(cadence>=4) {
+            int lo=e[i-1]-e[i-2],hi=lo;
+            for(auto j=i-2;j>=i-8;j-=2) {
+                auto hold=e[j+1]-e[j];
+                lo=std::min(lo,hold);hi=std::max(hi,hold);
+            }
+            if(hi-lo<=3)return false;
+        }
     }
     return true;
 }
