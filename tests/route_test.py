@@ -17,6 +17,7 @@ cpp='''#include <bits/stdc++.h>
 #include <nlohmann/json.hpp>
 #include "MacroParse.hpp"
 #include "Pathfinder.hpp"
+#include "Reach.hpp"
 #include "RouteDNA.hpp"
 #include "Framegaps.hpp"
 namespace geode::log {template<class... T> void info(const char*,T const&...) {} template<class... T> void warn(const char*,T const&...) {}}
@@ -24,6 +25,18 @@ namespace afw {
 '''+h[h.index("struct Input"):h.index("struct Result")]+'''
 struct Result {double time,early,late;bool p1,down,stale;std::string tag;bool valid()const{return true;}};
 struct PlayLayer;
+bool rings=false;bool bench=false;int g1=55,g2=103,g3=151;
+bool reachGeometry(PlayLayer*,reach::Field& f){
+ if(rings){
+    for(int tick:{55,109})reach::contact(f.cues,reach::Cue::Orb,f.start.x,0,1,10,tick-5,tick+5,-5,5);
+    return true;
+ }
+ if(!bench)return false;
+ f.start.half=12;
+ f.boxes={{0,200,-100,-50,false,false},{0,200,50,100,false,false},
+          {float(g1-1),float(g1+1),-50,-7,false,false},{float(g2-1),float(g2+1),7,50,false,false},{float(g3-1),float(g3+1),-50,-7,false,false}};
+ return true;
+}
 bool learningAvailable(){return false;} void learningStart(){} void learningReset(){} void learningCommit(bool){}
 void learningTick(PlayLayer*,int,bool){}
 void rankGuides(std::vector<std::vector<int>>&){}
@@ -54,8 +67,8 @@ template<class T> using Ref=T*;
 struct Player {
  bool m_isDead=false,m_wasTeleported=false,m_isOnSlope=false,m_wasOnSlope=false,m_isDashing=false;
  bool m_isRobot=false,m_isSpider=false,m_isBall=false,m_isBird=false,m_isUpsideDown=false;
- double m_yVelocity=0;float getPositionX(){return 1;}
- bool m_isOnGround=false,m_isShip=false,m_isDart=false,m_isSwing=false;float getPositionY(){return 3;}};
+ double m_yVelocity=0;float x=1,y=3;float getPositionX(){return x;}
+ bool m_isOnGround=false,m_isShip=false,m_isDart=false,m_isSwing=false;float getPositionY(){return y;}};
 int loaded=0, resets=0;
 struct PlayLayer {
  struct List {
@@ -105,8 +118,9 @@ PlayLayer* activeLayer(){return PlayLayer::get();}
 bool busy(){return false;}
 void projClear(){s.gapKey=0;}
 void parseResults(matjson::Value root){s.results.resize(root["results"].size());}
-void saveResults(PlayLayer::Level*){}
-void save(PlayLayer::Level*,Run const&){}
+int slotWrites=0;bool useAnalysis(fs::path const&,bool=true);
+void saveResults(PlayLayer::Level*){++slotWrites;}
+void save(PlayLayer::Level*,Run const&){++slotWrites;}
 bool selectVerifiedRoute(PlayLayer::Level*,Run const& run,std::string const&){s.last=run;return true;}
 '''+library+source+''' 
 int main(){
@@ -398,6 +412,10 @@ int main(){
  std::ofstream("legacy.json")<<report;
  assert(useAnalysis("legacy.json") && !s.last.inputs.empty() && s.results.size()==1 && !s.gapKey);
  auto id=gaps::identity(s.last);
+ auto priorWrites=slotWrites;
+ s.last={};s.results.clear();
+ assert(useAnalysis("legacy.json",false) && s.last.imported && gaps::identity(s.last)==id &&
+        s.results.size()==1 && priorWrites==slotWrites);
  report.erase("macro");report["sourceRun"]=native;
  std::ofstream("source.json")<<report;
  assert(useAnalysis("source.json") && id==gaps::identity(s.analyzed));
@@ -724,6 +742,77 @@ int main(){
  assert(job.pairedInput() && (240-job.planner.current[0])%3==2 && (240-job.partner.current[0])%3==2);
  puts("Local repair with retained suffix, dual partner and trace diagnostics passed");
  extremeSetting=false;
+ // Independent collision loop, native controller including both verification
+ // runs and actual JSON roundtrip. No guide, no checkpoint loads.
+ // Both rings are checked at one delayed gate. No geometric obstacles,
+ // guide or practice states. Exercise the actual asynchronous handoff.
+ rings=true;s.last={};s.analyzed={};result.clear();extremeSetting=true;oldWrites=written;
+ startRouteSearch(pl);job.checkpoints=false;
+ for(int n=0;n<30000 && result.empty();++n){
+    if(continueRouteSearch())continue;
+    pl->a.x=s.tick;pl->a.y=0;sampleFlight(pl,s.tick);
+    if(job.portfolio.work && s.tick==6 && job.trials==1)
+       for(int i=0;i<5000 && job.portfolio.work->done!=2;++i)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    ++s.tick;pl->a.x=s.tick;
+    while(s.next<s.queue.size() && s.queue[s.next].time<=s.tick)++s.next;
+    if(s.tick==142 && (s.next<4 || std::abs(s.queue[0].time-55)>1 || std::abs(s.queue[2].time-109)>1)){
+        s.dead=true;s.deathTick=s.tick;
+    }
+    if(s.tick>=180)s.completed=true;
+    stepRoute();
+ }
+ std::cout<<"Double orb "<<result<<" trials "<<job.trials<<" ticks "<<job.simulated<<std::endl;
+ assert(written==oldWrites+1 && job.verify==2 && job.portfolio.uses[reach::ContactInput]>0);
+ rings=false;
+ clearRoute();job.reachedFinish=job.everFinished=true;
+ job.seeds.push_back({33,60});
+ nextRoute(pl);
+ assert(!job.reachedFinish && job.everFinished && !job.repairing);
+ std::mt19937 terrain(4829);
+ int solved[2]{},faster=0;
+ long long cost[2]{},sharedCost[2]{};
+ for(int test=0;test<13;++test){
+ if(test){g1=47+int(terrain()%13);g2=98+int(terrain()%13);g3=145+int(terrain()%13);}
+ int work[2]{};
+ for(bool enable:{false,true}){
+   bench=enable;pl->a.m_isDart=true;
+   s.last={};s.analyzed={};result.clear();extremeSetting=true;oldWrites=written;
+   startRouteSearch(pl);job.checkpoints=false;
+   bool down=false;int y=0;
+   for(int cmd=0;cmd<400000 && result.empty();++cmd) {
+     if(continueRouteSearch())continue;
+     if(s.tick==0){y=0;down=false;}
+     pl->a.x=s.tick;pl->a.y=y;
+     sampleFlight(pl,s.tick);
+     if(job.portfolio.work && job.portfolio.scans==0 && s.tick==6 && job.trials==1)
+       for(int i=0;i<5000 && job.portfolio.work->done!=2;++i)std::this_thread::sleep_for(std::chrono::milliseconds(1));
+     ++s.tick;
+     while(s.next<s.queue.size()&&s.queue[s.next].time<=s.tick)down=s.queue[s.next++].down;
+     y+=down?1:-1;
+     pl->a.x=s.tick;pl->a.y=y;
+     auto gate=[&](int x){return std::abs(s.tick-x)<=13;};
+     if(std::abs(y)>38 || ((gate(g1)||gate(g3)) && y<5) || (gate(g2)&&y>-5)){
+        s.dead=true;s.deathTick=s.tick;
+     } else if(s.tick>=188)s.completed=true;
+     stepRoute();
+   }
+   auto& port=job.portfolio;
+   int proposed=std::accumulate(std::begin(port.uses),std::end(port.uses),0);
+   std::cout<<"Wave corridor portfolio="<<enable<<" suggestions "<<proposed<<" trials "<<job.trials<<" ticks "<<job.simulated<<" "<<result<<std::endl;
+   if(enable && !test)assert(proposed>0 && written==oldWrites+1 && job.compared==189);
+   if(written==oldWrites)std::cout<<"Unresolved gates "<<g1<<" "<<g2<<" "<<g3<<std::endl;
+   cost[enable]+=job.simulated;
+   if(written==oldWrites+1) {
+     assert(job.compared==189);++solved[enable];work[enable]=job.simulated;
+   }
+   clearRoute();
+ }
+ if(work[0] && work[1]){
+     sharedCost[0]+=work[0];sharedCost[1]+=work[1];faster+=work[1]<work[0];
+ }
+ }
+ std::cout<<"13 wave corridors before/after: clears "<<solved[0]<<"/"<<solved[1]<<" total "<<cost[0]<<"/"<<cost[1]<<" common "<<sharedCost[0]<<"/"<<sharedCost[1]<<" faster "<<faster<<std::endl;
+ bench=false;pl->a.x=1;pl->a.y=3;pl->a.m_isDart=false;
  for(bool tightPress:{false,true}) for(bool narrowMode:{false,true})if(std::filesystem::exists("timeline.txt")) {
     extremeSetting=narrowMode;
     // Synthetic timing gate only. No actual level geometry is present.

@@ -399,6 +399,7 @@ void stopBusy(char const* msg) {
         s.seen=levelHash(s.objects);
         s.tracking=true;
     }
+    if(wasPlay)s.restoreArchive();
     startAttempt();
     if (wasPlay && msg && PlayLayer::get()) playSong(); // el replay la habia tomado
     s.markersDirty = true;
@@ -1811,6 +1812,7 @@ void parseResults(matjson::Value root) {
     bool sameRevision=root["skillRevision"].asString().unwrapOr("")==std::to_string(s.skillRevision);
     s.end = static_cast<int>(root["end"].asInt().unwrapOr(0));
     s.analyzed = root["sourceRun"].isObject() ? parseRun(root["sourceRun"]) : Run{};
+    s.analysisNotice.clear();
     s.cutRun=root["cutRun"].asBool().unwrapOr(false);
     s.cutPercent=root["cutPercent"].asDouble().unwrapOr(-1.);
     if(s.cutRun && s.cutPercent>=0)

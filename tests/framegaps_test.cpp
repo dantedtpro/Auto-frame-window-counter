@@ -2,6 +2,8 @@
 #include <cassert>
 using namespace afw::gaps;
 int main() {
+    assert(Map::first(9000001.f)==9000001 && Map::first(-9000001.f)==-9000001);
+    assert(!validSpan({0,1e32f,2e32f,1}));
     // Exact coverage versus a non-memoized rasterizer. Force aliases,
     // changed approach boxes, teleport edges, both lanes and outcomes.
     {

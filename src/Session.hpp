@@ -85,9 +85,10 @@ inline std::string utf(std::filesystem::path const& p) { auto u = p.u8string(); 
 struct FoundMacro {
     std::filesystem::path path;
     std::string name, folder;
-    std::filesystem::file_time_type time;
+    uint64_t time=0;
     std::uintmax_t size = 0;
     std::string source, type, date;
+    bool operator==(FoundMacro const&) const = default;
 };
 
 enum class Mode { Record, Play, Analyze };
@@ -244,6 +245,36 @@ struct State {
     bool markersDirty = false, hidden = false;
     float introLeft = 0;
     std::chrono::steady_clock::time_point started;
+    // Archive replay temporarily owns the visible report. The quit hook
+    // saves the level slot after stopBusy, so restore it before returning.
+    struct Archive {
+        MapSlot map;
+        Run last,analyzed,macro;
+        std::vector<Result> results;
+        int end=0;
+        uint64_t hash=0;
+        double lstar=0,linked=0,percent=-1;
+        bool cut=false,temp=false,wantTemp=false;
+        std::string notice;
+    };
+    std::optional<Archive> archive;
+    void exchangeArchive(){
+        auto& v=*archive;
+        swapMap(v.map);
+        using std::swap;
+        swap(last,v.last);swap(analyzed,v.analyzed);swap(macro,v.macro);
+        swap(results,v.results);swap(end,v.end);swap(savedHash,v.hash);
+        swap(lstar,v.lstar);swap(linked,v.linked);swap(cutPercent,v.percent);
+        swap(cutRun,v.cut);swap(temporary,v.temp);swap(wantTemporary,v.wantTemp);
+        swap(analysisNotice,v.notice);
+        markersDirty=true;
+        ++skillEpoch;
+    }
+    void restoreArchive(){
+        if(!archive)return;
+        exchangeArchive();
+        archive.reset();
+    }
 };
 
 inline State* nerfSandbox=nullptr;
@@ -284,6 +315,7 @@ void routeCollision(bool second,int objectID);
 void sampleFlight(PlayLayer*,int);
 void captureRouteFinish(PlayLayer*);
 bool continueRouteSearch();
+bool routeWaitingForField();
 void stepRoute();
 float routeProgress();
 std::string routeStatus();
@@ -303,7 +335,7 @@ bool canResume(GJGameLevel* level, Run const& run);
 bool resumeAnalysis(GJGameLevel* level);
 void storeAnalysis(GJGameLevel* level);
 std::vector<std::filesystem::path> listAnalyses();
-bool useAnalysis(std::filesystem::path const& path);
+bool useAnalysis(std::filesystem::path const& path,bool persist=true);
 void projClear();
 void projTick(GJBaseGameLayer* layer);
 void projEnd(bool survived);
@@ -323,7 +355,8 @@ uint64_t levelHash(std::vector<Obj> const& list);
 void deathReport(bool died,skill::Impact impact={});
 std::vector<Click> clickList();
 void exportReport();
-void scanMacros(geode::Function<void(std::vector<FoundMacro>)> done);
+std::filesystem::path browseMacro();
+void scanMacros(geode::Function<void(std::vector<FoundMacro>)> done,std::filesystem::path picked={});
 bool useMacro(std::filesystem::path const& path);
 void forgetImport();
 void removeMacro(GJGameLevel* level);

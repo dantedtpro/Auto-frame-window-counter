@@ -50,12 +50,12 @@ inline bool compatible(Context const& a,Context const& b) {
         a.risky==b.risky && (!(a.risky||b.risky) || (a.revision==b.revision && a.tick==b.tick &&
           a.vx==b.vx && a.vy==b.vy));
 }
-inline route::Events adapt(Pattern const& p,Context const& to,route::Events const& base) {
+inline route::Events adapt(Pattern const& p,Context const& to,route::Events const& base,bool relative=false) {
     if(!p.valid() || !compatible(p.at,to)) return {};
     auto end=std::upper_bound(base.begin(),base.end(),to.tick);
     if((end-base.begin())%2) return {};
     route::Events e(base.begin(),end);
-    for(int dt:p.offsets) e.push_back(to.tick+int(std::lround(double(dt)*p.at.vx/to.vx)));
+    for(int dt:p.offsets) e.push_back(to.tick+(relative?dt:int(std::lround(double(dt)*p.at.vx/to.vx))));
     return route::human(e)?e:route::Events{};
 }
 struct Bank {

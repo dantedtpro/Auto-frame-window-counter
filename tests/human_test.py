@@ -50,7 +50,9 @@ struct Pt{float x,y;};
 struct Menu:Popup {
  void changed(){abort();} // Bands callback also present in the real popup.
  float CX=280;
- bool m_byDifficulty=false,m_closed=false;
+ bool m_byDifficulty=false,m_closed=false,m_scanning=false;
+ float m_scanDelay=3;int scans=0;
+ void refreshMacros(bool background){assert(background);++scans;m_scanning=true;}
  int m_menu=0;
  void label(std::string text,Pt,float,std::array<int,3> c={},float w=0,float a=0){labels.push_back(text);}
  std::vector<std::string> labels;
@@ -105,6 +107,8 @@ int main(){
     ui.update(.016f);std::this_thread::sleep_for(std::chrono::milliseconds(1));
  }
  assert(ui.m_model && !ui.m_model->complete && !ui.m_model->all.enough());
+ s_tab=1;ui.update(2.f);assert(!ui.scans);
+ ui.update(1.f);ui.update(5.f);assert(ui.scans==1);
  ui.onExit();assert(ui.m_closed);
 }
 '''

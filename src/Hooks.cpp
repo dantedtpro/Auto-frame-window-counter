@@ -40,7 +40,10 @@ class $modify(GJBaseGameLayer) {
             bool routing=analyzing && afw::state().phase==afw::routePhase;
             if(routing) budget=std::min(budget,std::chrono::milliseconds(14));
             do {
-                if(routing && afw::continueRouteSearch()) continue;
+                if(routing && afw::continueRouteSearch()) {
+                    if(afw::routeWaitingForField())break;
+                    continue;
+                }
                 if (analyzing && afw::state().cache.hit) {
                     afw::stepBusy(this);
                     continue;

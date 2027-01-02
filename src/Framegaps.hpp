@@ -81,7 +81,7 @@ void clip(Band b, Box const* players, int count, Emit const& emit) {
 struct Span { int x; float low, high; int safe; };
 inline bool validSpan(Span const& r) {
     return r.x>-11000000 && r.x<11000000 && r.safe>=0 && r.safe<=3 &&
-        std::isfinite(r.low) && std::isfinite(r.high) && r.high>r.low;
+        std::abs(r.low)<11000000.f && std::abs(r.high)<11000000.f && r.high>r.low;
 }
 inline bool validSample(Range const& r) {
     return (r.low==1e30f && r.high==-1e30f) ||
@@ -165,7 +165,7 @@ void contours(std::vector<Span>& spans, Draw draw) {
 struct Map {
     static constexpr int page=128;
     std::unordered_map<int, std::array<Column,page>> columns;
-    static int first(float x) {return static_cast<int>(std::ceil(x-.5f));}
+    static int first(float x) {return static_cast<int>(std::ceil(double(x)-.5));}
     static bool valid(Box b) {
         return std::abs(b.x)<1e7f && std::abs(b.y)<1e7f &&
             b.w>0 && b.w<1000 && b.h>0 && b.h<1000;
@@ -185,7 +185,7 @@ struct Map {
     }
     static bool continuous(Sample a,Sample b) {
         auto u=a.box,v=b.box;
-        return !b.teleport && b.tick==a.tick+1 && a.player==b.player &&
+        return !b.teleport && std::int64_t(b.tick)==std::int64_t(a.tick)+1 && a.player==b.player &&
             u.w==v.w && u.h==v.h && valid(v) && valid(u) &&
             std::abs(u.x-v.x)<10 && std::abs(u.y-v.y)<std::clamp(u.h,10.f,32.f);
     }
@@ -200,7 +200,7 @@ struct Map {
         // Otherwise integrate the full vertical interval at every column.
         auto fill=[&](int begin,int end) {
             for(int x=begin;x<end;++x) {
-                float offset=(x+.5f)-u.x;
+                float offset=float((x+.5)-u.x);
                 float enter=dx==0?0.f:std::clamp((offset-u.w)/dx,0.f,1.f);
                 float leave=dx==0?1.f:std::clamp(offset/dx,0.f,1.f);
                 float y0=u.y+dy*enter, y1=u.y+dy*leave;

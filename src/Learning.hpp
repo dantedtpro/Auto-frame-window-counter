@@ -1,4 +1,5 @@
 #pragma once
+#include "Reach.hpp"
 #include <vector>
 #include "Skill.hpp"
 class GameObject;
@@ -14,6 +15,7 @@ void learningOpen(PlayLayer*);
 void learningIndex(PlayLayer*);
 void learningReset();
 void learningStart();
+bool reachGeometry(PlayLayer*,reach::Field&);
 bool learningAvailable();
 bool learningProfileReady();
 void learningTick(PlayLayer*,int,bool lookup=false);

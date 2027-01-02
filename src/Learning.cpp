@@ -103,7 +103,7 @@ struct Index {
     std::unordered_map<int,std::vector<unsigned>> bins;
     std::unordered_map<GameObject*,unsigned> slots;
     skill::Outcomes outcomes;
-    std::vector<Context> trace;
+    std::vector<Context> trace,motifs;
     float prevX[2]{};
     bool partnerActive=false;
     int last=-2,offered[2]={-1,-1};
@@ -121,11 +121,11 @@ int mode(PlayerObject* p){
     return p->m_isShip?1:p->m_isBall?2:p->m_isBird?3:p->m_isDart?4:
         p->m_isRobot?5:p->m_isSpider?6:p->m_isSwing?7:0;
 }
-Id geometry(PlayLayer* pl,PlayerObject* p,bool& risky) {
+Id geometry(PlayLayer* pl,PlayerObject* p,bool& risky,Id* motif=nullptr,int vx=0) {
     float x=p->getPositionX(),y=p->getPositionY();
     if(!std::isfinite(x)||!std::isfinite(y)||std::abs(x)>1.e7f)return 0;
     int cell=int(std::floor(x/96));
-    std::array<Id,64> local{},fine{};
+    std::array<Id,64> local{},fine{},relative{};
     auto layer=pl->m_objectLayer;
     if(layer)risky|=layer->getRotationX()!=0 || layer->getRotationY()!=0 ||
         layer->getScaleX()!=1 || layer->getScaleY()!=1;
@@ -149,11 +149,25 @@ Id geometry(PlayLayer* pl,PlayerObject* p,bool& risky) {
                        quant(box.origin.x-o->getPositionX(),10),quant(box.origin.y-o->getPositionY(),10),
                        quant(o->getScaleX(),100),quant(o->getScaleY(),100),int(o->isFlipX()),int(o->isFlipY()),int(o->m_isNoTouch)})
                 key=mix(key,v);
+            // Secondary vocabulary: time to contact and vertical offset.
+            // Match repeated static corridors even under a modest speed change.
+            if(motif && vx && !risky) {
+                Id part=mix(1469598103934665603ULL,o->m_objectID);
+                for(int v:{quant(dx,25./vx),quant(dy,.2),quant(box.size.width,10),quant(box.size.height,10),
+                    quant(box.origin.x-o->getPositionX(),10),quant(box.origin.y-o->getPositionY(),10),
+                    int(o->isFlipX()),int(o->isFlipY())})part=mix(part,v);
+                relative[used]=part;
+            }
             fine[used]=mix(mix(key,quant(dx,100)),quant(dy,100));
             local[used++]=key;
         }
     }
     if(!used)return 0;
+    if(motif && vx && !risky){
+        std::sort(relative.begin(),relative.begin()+used);
+        *motif=mix(0x4146574d4f544946ULL,used);
+        for(int i=0;i<used;++i)*motif=mix(*motif,relative[i]);
+    }
     if(risky)local=fine;
     std::sort(local.begin(),local.begin()+used);
     Id hash=used;
@@ -266,7 +280,7 @@ void learningIndex(PlayLayer* pl) {
     if(world.total!=pl->m_objects->count() || world.revision!=state().skillRevision) {
         world.ready=world.risky=false;
         world.object=0;world.total=pl->m_objects->count();
-        world.slots.clear();world.bins.clear();world.trace.clear();world.scores.clear();
+        world.slots.clear();world.bins.clear();world.trace.clear();world.motifs.clear();world.scores.clear();
         world.last=-2;world.offered[0]=world.offered[1]=-1;
     }
     if(world.ready)return;
@@ -287,13 +301,58 @@ void learningIndex(PlayLayer* pl) {
     }
     world.ready=world.object==world.total && world.total && world.revision!=0;
 }
+// Use the existing incremental object index. Read live bounds on the
+// main thread, then hand only rectangles to the numerical solvers.
+bool reachGeometry(PlayLayer* pl,reach::Field& f) {
+    if(!world.ready||world.layer!=pl||!pl||!pl->m_objects||
+       world.total!=pl->m_objects->count()||world.revision!=state().skillRevision)return false;
+    auto const& s=f.start;
+    if(!std::isfinite(s.x)||!std::isfinite(s.y)||!std::isfinite(s.vx)||
+       std::abs(s.x)>1.e7f || std::abs(s.vx)>8.f)return false;
+    float end=s.x+s.vx*reach::steps*reach::stride;
+    int lo=int(std::floor(std::min(s.x,end)/96))-1;
+    int hi=int(std::floor(std::max(s.x,end)/96))+1;
+    f.risky|=world.risky||pl->m_gameState.m_isDualMode;
+    if(auto camera=pl->m_objectLayer)
+        f.risky|=camera->getRotationX()!=0||camera->getRotationY()!=0||
+            camera->getScaleX()!=1||camera->getScaleY()!=1;
+    int checked=0;
+    for(int j=lo;j<=hi;++j){
+        auto bin=world.bins.find(j);
+        if(bin==world.bins.end())continue;
+        for(auto id:bin->second){
+            if(++checked>512||f.boxes.size()>=128){f.risky=true;return !f.boxes.empty()||!f.cues.empty();}
+            auto o=static_cast<GameObject*>(pl->m_objects->objectAtIndex(id));
+            if(!o||o->m_isNoTouch||o->m_isTrigger)continue;
+            auto solid=[]<class T>(T type){
+                if constexpr(requires{T::Solid;})return type==T::Solid;
+                return false;
+            }(o->m_objectType);
+            bool hazard=o->m_objectType==GameObjectType::Hazard;
+            auto kind=solid?reach::Cue::Ledge:hazard?reach::Cue::Hazard:reach::cueFor(o->m_objectID);
+            if(kind==reach::Cue::None)continue;
+            auto b=o->getObjectRect();
+            float x=b.origin.x,y=b.origin.y,w=b.size.width,h=b.size.height;
+            if(!std::isfinite(x+y+w+h)||w<=0||h<=0||std::abs(y-s.y)>500+h)continue;
+            if(x+w<std::min(s.x,end)-s.half||x>std::max(s.x,end)+s.half)continue;
+            bool uncertain=o->m_groupCount||o->getRotationX()!=0||o->getRotationY()!=0;
+            f.risky|=uncertain||world.risky;
+            if(!hazard || s.mode!=4)
+                reach::contact(f.cues,kind,s.x,s.y,s.vx,s.half,x,x+w,y,y+h);
+            if(!solid&&!hazard)continue;
+            f.boxes.push_back({x,x+w,y,y+h,solid,uncertain});
+        }
+    }
+    return !f.boxes.empty()||!f.cues.empty();
+}
+
 void learningStart(){
     world.offered[0]=world.offered[1]=-1;
     world.scores.clear();
 }
 bool learningAvailable(){return world.active && world.active->count;}
 void learningReset(){
-    world.trace.clear();world.last=-2;world.partnerActive=false;
+    world.trace.clear();world.motifs.clear();world.last=-2;world.partnerActive=false;
     world.active=storage().published.load();
 }
 void learningTick(PlayLayer* pl,int tick,bool lookup) {
@@ -309,7 +368,8 @@ void learningTick(PlayLayer* pl,int tick,bool lookup) {
         if(tick%16 || tick!=world.last+1 || !vx || p->m_wasTeleported || p->m_isDashing)continue;
         if(lookup && (!world.active || !world.active->modes[mode(p)]))continue;
         bool risky=world.risky || dual;
-        Id shape=geometry(pl,p,risky);
+        Id motif=0;
+        Id shape=geometry(pl,p,risky,&motif,vx);
         if(!shape) continue;
         auto box=p->getObjectRect();
         shape=mix(mix(shape,quant(box.size.width,10)),quant(box.size.height,10));
@@ -339,7 +399,13 @@ void learningTick(PlayLayer* pl,int tick,bool lookup) {
             16*int(bool(p->m_isOnGround))+32*int(bool(p->m_isOnSlope));
         Context context{world.revision,shape,tick,mode(p),flags,quant(p->m_vehicleSize,100),
                         quant(p->m_gravity,1000),vx,quant(p->m_yVelocity,4),risky};
-        if(context.valid() && world.trace.size()<32768)world.trace.push_back(context);
+        if(context.valid() && world.trace.size()<32768){
+            world.trace.push_back(context);
+            if(motif && !risky) {
+                context.geometry=mix(mix(motif,quant(box.size.width,10)),quant(box.size.height,10));
+                world.motifs.push_back(context);
+            }
+        }
     }
     world.partnerActive=independent && dual;
     world.last=tick;
@@ -350,24 +416,28 @@ void learningCommit(bool solved) {
     auto const& queue=s.queue;
     if(s.next!=queue.size() || !s.pending[0].empty() || !s.pending[1].empty())return;
     std::vector<Pattern> batch;
-    int previous[2]={-40,-40};
-    for(auto const& c:world.trace) {
-        int lane=(c.flags>>1)&1;
-        if(c.tick<previous[lane]+32)continue;
-        auto it=std::upper_bound(queue.begin(),queue.end(),c.tick,
-            [](int t,Input const& in){return t<in.time;});
-        Pattern p{c,{},solved};
-        for(int steps=0;it!=queue.end() && steps++<32 && it->time<=c.tick+288 && p.offsets.size()<8;++it) {
-            if(it->button!=1 || it->p1==bool(lane))continue;
-            if(it->down!=(p.offsets.size()%2==0))break;
-            p.offsets.push_back(int(std::lround(it->time))-c.tick);
+    auto collect=[&](auto const& contexts){
+        int previous[2]={-40,-40};
+        for(auto const& c:contexts) {
+            int lane=(c.flags>>1)&1;
+            if(c.tick<previous[lane]+32)continue;
+            auto it=std::upper_bound(queue.begin(),queue.end(),c.tick,
+                [](int t,Input const& in){return t<in.time;});
+            Pattern p{c,{},solved};
+            for(int steps=0;it!=queue.end() && steps++<32 && it->time<=c.tick+288 && p.offsets.size()<8;++it) {
+                if(it->button!=1 || it->p1==bool(lane))continue;
+                if(it->down!=(p.offsets.size()%2==0))break;
+                p.offsets.push_back(int(std::lround(it->time))-c.tick);
+            }
+            if(p.offsets.size()%2)p.offsets.pop_back();
+            if(!p.valid())continue;
+            previous[lane]=c.tick;
+            batch.push_back(std::move(p));
+            if(batch.size()==2048)break;
         }
-        if(p.offsets.size()%2)p.offsets.pop_back();
-        if(!p.valid())continue;
-        previous[lane]=c.tick;
-        batch.push_back(std::move(p));
-        if(batch.size()==2048)break;
-    }
+    };
+    collect(world.trace);
+    if(batch.size()<2048)collect(world.motifs);
     storage().submit(std::move(batch));
 }
 double localFit(std::vector<int> const& e,int tick,bool second,int modeHint=-1) {
@@ -428,23 +498,30 @@ std::vector<int> learnedSeed(std::vector<int> const& base,int tick,bool second) 
     double best=-1.e9;
     route::Events choice;
     int budget=32;
-    for(auto it=world.trace.rbegin();it!=world.trace.rend() && it->tick>=tick-208 && budget>0;++it) {
-        if(bool(it->flags&2)!=second || it->tick>tick-8)continue;
-        auto bucket=bank->index.find(it->bucket());
-        if(bucket==bank->index.end())continue;
-        for(auto const& pattern:bucket->second) {
-            if(--budget<0)break;
-            auto e=adapt(pattern,*it,base);
-            if(e.empty() || e==base)continue;
-            auto mismatch=std::mismatch(e.begin(),e.end(),base.begin(),base.end());
-            if((mismatch.first==e.end() || *mismatch.first>=tick) &&
-               (mismatch.second==base.end() || *mismatch.second>=tick))continue;
-            double score=(pattern.solved?2.:0.)-std::abs(pattern.at.vx-it->vx)*.05-
-                std::abs(pattern.at.vy-it->vy)*.25+
-                5.*localFit(e,it->tick,second,it->mode);
-            if(score>best){best=score;choice=std::move(e);}
+    auto inspect=[&](auto const& trace,bool relative){
+        for(auto it=trace.rbegin();it!=trace.rend() && it->tick>=tick-208 && budget>0;++it) {
+            if(bool(it->flags&2)!=second || it->tick>tick-8)continue;
+            auto bucket=bank->index.find(it->bucket());
+            if(bucket==bank->index.end())continue;
+            for(auto const& pattern:bucket->second) {
+                if(--budget<0)break;
+                // Normalized geometry already encodes time. Do not rescale
+                // these durations a second time.
+                if(relative && (it->risky||pattern.at.risky))continue;
+                auto e=adapt(pattern,*it,base,relative);
+                if(e.empty() || e==base)continue;
+                auto mismatch=std::mismatch(e.begin(),e.end(),base.begin(),base.end());
+                if((mismatch.first==e.end() || *mismatch.first>=tick) &&
+                   (mismatch.second==base.end() || *mismatch.second>=tick))continue;
+                double score=(pattern.solved?2.:0.)-(relative?1.:0.)-std::abs(pattern.at.vx-it->vx)*.05-
+                    std::abs(pattern.at.vy-it->vy)*.25+
+                    5.*localFit(e,it->tick,second,it->mode);
+                if(score>best){best=score;choice=std::move(e);}
+            }
         }
-    }
+    };
+    inspect(world.trace,false);
+    if(choice.empty())inspect(world.motifs,true);
     if(!choice.empty())world.offered[second]=tick;
     return choice;
 }

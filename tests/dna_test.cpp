@@ -8,6 +8,7 @@ int main(){
     Bank b;decode(b,src);assert(b.count==1);
     Context c=a;c.revision=11;c.tick=64;c.vx=110;
     assert(adapt(p,c,{10,30})==afw::route::Events({10,30,86,108,160,192}));
+    assert(adapt(p,c,{10,30},true)==afw::route::Events({10,30,84,104,152,181}));
     c.risky=true;assert(adapt(p,c,{}).empty());
     c=a;c.geometry++;assert(!compatible(a,c));
     c=a;c.gravity++;assert(!compatible(a,c));

@@ -11,7 +11,7 @@ cpp=r'''
 #include "SkillLog.hpp"
 namespace fmt {using std::format;}
 struct Rect{struct{float x=0,y=0;} origin;struct{float width=30,height=30;} size;};
-enum class GameObjectType{Hazard,Decoration};
+enum class GameObjectType{Hazard,Decoration,Ring};
 struct GameObject{
     float x=90,y=10,rotation=0;
     int m_objectID=8,m_groupCount=0;
@@ -56,6 +56,14 @@ int main(int argc,char**){
  PlayLayer pl;
  if(argc==2){pl.level.m_levelID=2;state().skillRevision=22;}
  learningOpen(&pl);learningIndex(&pl);
+ reach::Field view;view.start.vx=1;
+ assert(reachGeometry(&pl,view) && view.boxes.size()==1 && !view.boxes[0].uncertain);
+ pl.objs.o.rotation=90;view.boxes.clear();assert(reachGeometry(&pl,view) && view.boxes[0].uncertain);
+ pl.objs.o.rotation=0;
+ pl.objs.o.m_objectID=36;pl.objs.o.m_objectType=GameObjectType::Ring;
+ view.boxes.clear();view.cues.clear();
+ assert(reachGeometry(&pl,view) && view.boxes.empty() && view.cues.size()==1 && view.cues.front().center==105);
+ pl.objs.o.m_objectID=8;pl.objs.o.m_objectType=GameObjectType::Hazard;
  auto hit=captureImpact(&pl,&pl.objs.o,2,21.8);
  assert(hit.slot==0 && hit.type==8 && hit.player==2 && hit.w==30 && hit.percent==21.8);
  assert(captureImpact(&pl,nullptr,1,110.).slot==-1);
@@ -79,6 +87,10 @@ int main(int argc,char**){
  auto e=learnedSeed({},65,false);
  assert(e==std::vector<int>({36,50,89,111}));
  assert(learnedSeed({},65,false).empty());
+ assert(!world.motifs.empty());
+ for(auto& c:world.trace)c.geometry=0;
+ learningStart();assert(learnedSeed({},65,false)==e);
+
  // Paired Train Odds must change guide priority and preserve the baseline.
  for(int k=0;k<2;++k) {
     Result r;r.time=k?50:36;r.down=!k;r.personal.main.ok={0};

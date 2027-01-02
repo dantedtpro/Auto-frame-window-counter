@@ -1,10 +1,14 @@
-# Auto Frame Window Counter v1.50.0
+# Auto Frame Window Counter v1.53.1
 
 Practice and analysis only. Do not use it for records.
 
 1. Play a level (no practice mode), or pause > logo button > Macros and pick a file.
 2. Press Analyze. When it ends, the replay shows every frame window.
 3. Every option has a "!" (menu) or info button (Geode settings) that explains it.
+
+**Macros > Browse** opens the Windows file picker. While Macros is visible, the list refreshes automatically about three seconds after each scan finishes. Dates use local file creation time (YYYY-MM-DD HH:MM). Copies and extracted files can show a different creation date from the original. Use Browse for unsupported folder locations or generic JSON filenames.
+
+**Analysis > Replay** plays the embedded macro on the current classic level, including a copy with another ID. Open the copy in normal play first. The selection changes in memory without saving over the level slot. Edits can cause desync. Reanalyze changed geometry for updated windows.
 
 Editor: analyze the level in play mode, open it in the editor, pause and tap "Windows: On". After an edit settles, the analyzer picks inputs near the old and new object positions. It uses recorded height and time when available. Automatic checks leave the macro unchanged. Manual Update windows can repair a failed input if Repair is selected.
 
@@ -58,6 +62,16 @@ For each death, the last measured input within 120 ticks is compared with the Tr
 **Options > Gameplay HUD > Death reason** shows the latest matched press or release from the last 150 ticks. A tick lasts 1/240 second. Early and late are measured from the nearest accepted interval, including separate intervals when stored. Missed reports how long the press window has been closed. In window means zero ticks outside the measured window. The report compares your inputs to the analyzed macro. It cannot prove which action caused a collision. Missing death ticks and unmatched inputs do not produce timing estimates.
 
 ## Pathfinder
+
+Version 1.53 runs a geometry-based proposal engine automatically. There is no extra switch. Open **Home > Pathfinder** in a classic level. A guide is optional. Geometry, recent player motion and the current input prefix define a local prediction window of up to 192 ticks. Static hazards and solids are approximated with rectangles. Rotated or grouped objects have reduced confidence. Motion through triggers, portals, orbs, pads and independent duals requires native testing.
+
+Event-based search tries input changes around contact with rings, dash rings, pads, portals, ledges and observed landings. It can try several rings together when a delayed collision gives no feedback between activations. Adaptive segmentation varies the approach length, timing grid and number of alternative states using measured speed, direction changes, mode and nearby objects. Earlier entrances remain available on retries. Predictions are approximate, especially for moving objects.
+
+Two workers receive copied numbers only. One expands a diverse beam of motion states, links their reachable regions back to the start and ranks paths with A*. The other explores a Monte Carlo tree. Both can refine timing using cross entropy. The controller interleaves suggestions with the original planner and discards stale or incompatible branches. Prediction never authorizes export. The Geode log reports counts of suggestions tried by source, not the number of successful clears. F6 cancels.
+
+During search, local calibration compares measured vertical movement against the forecast on consecutive airborne ticks. Pressed and released motion are fitted separately. Recent samples must confirm the correction. Calibration is discarded between prediction windows and never changes native physics or final validation.
+
+Route DNA additionally indexes time-to-contact patterns for static contexts. It keeps the existing local file format and requires native validation of adapted timings. No Frame Gaps report or prior practice is required.
 
 **Reach** is the farthest observed position. A finish first enters **Finish found / timing** to test individual presses and releases. **Local repair** tries small edits around a rejected edge with the rest of the route and the partner track retained. The last 5% of the bar covers full replay verification. Only the export confirmation means a file was saved. If timing checks cannot be satisfied, the solver can resume exploration. End screens that never emit a native finish cannot certify a route.
 

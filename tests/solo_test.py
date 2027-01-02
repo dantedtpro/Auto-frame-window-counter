@@ -51,6 +51,17 @@ std::filesystem::path macroPath(GJGameLevel*){return "./macro-42.json";}
 '''+cut(s,'static bool matchesSelection','void loadResults')+cut(s,'bool selectVerifiedRoute','Run load(GJGameLevel* level)')+'''
 }
 int main(){
+ {
+    afw::State s;
+    s.last.end=55;s.macro.end=12;s.analyzed.end=40;s.cutRun=true;
+    s.gapKey=77;s.gapGeneration=99;s.mapsOutdated=true;s.lstar=4;
+    s.archive.emplace();s.exchangeArchive();
+    assert(!s.last.end && !s.gapKey && !s.mapsOutdated);
+    s.last.end=110;s.gapKey=777;s.lstar=20;
+    s.restoreArchive();s.restoreArchive();
+    assert(s.last.end==55 && s.macro.end==12 && s.analyzed.end==40 && s.cutRun &&
+           s.gapKey==77 && s.gapGeneration==99 && s.mapsOutdated && s.lstar==4);
+ }
  using namespace afw;
  GJGameLevel level;
  PlayerObject a,b;GapLayer layer{&a,&b};

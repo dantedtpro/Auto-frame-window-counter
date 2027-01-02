@@ -15,6 +15,9 @@ int main() {
         bool good = s.done && !s.desync && (real > cap ? s.capped : (!s.capped && s.count() == real && !s.split));
         if (!good) ++fails;
     }
+    Search clipped(-6,6,2,Precision::Max);
+    while(!clipped.done) clipped.report(clipped.offset==0 || clipped.offset==-1 || clipped.offset==-3);
+    if(!clipped.capped || !clipped.split || clipped.count()!=3)return 1;
     Search d(-5, 5, 8, Precision::Normal); d.report(false);
     Search g(-5, 5, 20, Precision::Max);
     while (!g.done) g.report(g.offset == 0 || g.offset == 3);

@@ -49,7 +49,11 @@ struct Search {
             else probe(offset+dir);
             return;
         }
-        if (count() > cap) { capped = done = true; return; }
+        if (count() > cap) {
+            if (mode==Precision::Max && !ok.empty()) split=*ok.rbegin()-*ok.begin()+1!=count();
+            capped = done = true;
+            return;
+        }
         if (!started) {
             started = true;
             startSide();

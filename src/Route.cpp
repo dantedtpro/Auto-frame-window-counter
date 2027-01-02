@@ -76,6 +76,9 @@ struct Repair {
     std::vector<Edit> edits;
 };
 struct Job {
+    reach::Portfolio portfolio;
+    int sampledAt=-1, submittedTrial=-100;
+    bool proposed=false,awaitingField=false;
     std::deque<Repair> repairs;
     bool repairing=false;
     bool blankDualTried=false;
@@ -237,7 +240,7 @@ struct Job {
     Events proofP1,proofP2;
     bool extreme=false;
     int retries=0;
-    bool reachedFinish=false;
+    bool reachedFinish=false,everFinished=false;
     int repairTick=0,lastLoggedRepair=-1;
     int verify=0, finishTick=0, anchorTick=0, maxTick=0;
     bool flat=false, checkpoints=false, fromStart=false;
@@ -275,6 +278,7 @@ void launchRoute(PlayLayer* pl) {
     auto& p=job.planner;
     ++p.trials;
     ++job.trials;
+    job.portfolio.resetSamples();
     // The first supplied guide also starts at spawn. Its trace is usable
     // only after native completion and exact equality after all probes.
     if(job.trials==1 && !p.current.empty() && !job.verify && !job.tolerance.active())
@@ -417,9 +421,67 @@ void scheduleRepair(std::size_t edge,int direction) {
     job.repairTick=p.current[edge];
 }
 
+// Trigger a short independent search from an actually observed approach.
+// A moving portal, skipped sample or checkpoint can shorten this history.
+void predict(PlayLayer* pl,int impact,int player,bool opening=false) {
+    auto& a=job.portfolio;
+    bool target=job.independent && player;
+    bool swap=job.second!=target;
+    auto& active=swap?job.partner:job.planner;
+    auto& other=swap?job.planner:job.partner;
+    if(job.reachedFinish || job.verify || job.repairing || job.planner.check || active.check ||
+       job.tolerance.active() || job.pairedAttempt || impact<12 ||
+       (a.work && (a.work->done<2 || (a.scans!=a.requests && impact<=a.at+48))))return;
+    if(!opening && (impact<active.furthest-8 ||
+       (impact<=job.sampledAt+12 && a.trial-job.submittedTrial<48)))return;
+    int bends=0;
+    int from=opening?1:a.approach(player,impact,bends);
+    auto& samples=a.past[player];
+    for(int tick=from;tick<=impact-8;++tick){
+        auto& entry=samples[tick%193];
+        if(!entry.valid||entry.generation!=a.trial||entry.s.tick!=tick)continue;
+        reach::Field f;
+        f.start=entry.s;f.impact=impact;f.bends=bends;f.lane=target;
+        // Measured landings can also occur on slopes or invisible ground
+        // absent from the rectangular field. Keep them as timing hints.
+        if(!opening && (entry.s.mode==0 || entry.s.mode==2 || entry.s.mode==5)){
+            for(int j=tick+1;j<impact;++j){
+                auto& now=samples[j%193];
+                auto& prev=samples[(j-1)%193];
+                if(now.generation!=a.trial || !now.valid || now.s.tick!=j ||
+                   !now.s.ground || prev.s.ground || now.s.mode!=entry.s.mode)continue;
+                int dt=j-tick;
+                f.cues.push_back({reach::Cue::Landing,dt,dt+1,dt+2,0});
+            }
+        }
+        if(!reachGeometry(pl,f) && f.cues.empty()){
+            // Do not scan a decoration-only area on every failed branch.
+            job.sampledAt=impact;
+            job.submittedTrial=a.trial-40;
+            return;
+        }
+        auto& e=active.current;
+        if(!opening)a.calibrate(f,player,e);
+        if(!f.cues.empty())f.original=e;
+        f.prefix.assign(e.begin(),std::upper_bound(e.begin(),e.end(),tick));
+        if(job.independent)f.partner=other.current;
+        a.start(std::move(f));
+        job.sampledAt=impact;job.submittedTrial=a.trial;
+        return;
+    }
+}
+bool portfolioTrial(PlayLayer* pl) {
+    auto& a=job.portfolio;
+    if(!a.work || job.reachedFinish || job.pairedAttempt)return false;
+    if(!a.propose(job.planner,job.partner.current,job.second))return false;
+    job.proposed=true;
+    launchRoute(pl);
+    return true;
+}
+
 void nextRoute(PlayLayer* pl,bool other=false) {
     auto& p=job.planner;
-    job.repairing=false;
+    job.repairing=false;job.awaitingField=false;
     // Resume the nearest complete branch before falling back to a beam
     // containing truncated prefixes. Bound generation per update.
     int budget=12;
@@ -444,6 +506,13 @@ void nextRoute(PlayLayer* pl,bool other=false) {
         job.repairTick=r.base[r.edge];
         job.repairing=true;
         return launchRoute(pl);
+    }
+    // A completed candidate suppresses prediction only during its checks.
+    // Once local alternatives run out the ordinary search needs workers again.
+    if(job.reachedFinish && !job.verify && !job.tolerance.active()){
+        job.reachedFinish=false;job.repairTick=0;
+        job.portfolio.cancel();job.portfolio.work.reset();job.portfolio.ready.clear();
+        job.sampledAt=-1;job.submittedTrial=job.portfolio.trial-48;
     }
     if(p.probe()) return launchRoute(pl);
     // Give a learned continuation one physical trial. Keep the parent
@@ -472,6 +541,9 @@ void nextRoute(PlayLayer* pl,bool other=false) {
         p.edit=-1;
         if(p.accept(std::move(e))) return launchRoute(pl);
     }
+    // Interleave suggestions with the independent native search even if
+    // the model keeps predicting unusable branches.
+    if(job.trials%3!=0 && portfolioTrial(pl))return;
     if(p.next(32)) return launchRoute(pl);
     if(p.yielded) {
         job.pending=other?Job::Pending::Other:Job::Pending::Search;
@@ -486,6 +558,14 @@ void nextRoute(PlayLayer* pl,bool other=false) {
         return launchRoute(pl);
     }
     if(p.yielded) {
+        job.pending=other?Job::Pending::Other:Job::Pending::Search;
+        return;
+    }
+    if(portfolioTrial(pl))return;
+    auto& reachJob=job.portfolio;
+    if(!job.reachedFinish && reachJob.work && reachJob.work->done<2 &&
+       reachJob.work->field.lane==int(job.second)) {
+        job.awaitingField=true;
         job.pending=other?Job::Pending::Other:Job::Pending::Search;
         return;
     }
@@ -671,6 +751,10 @@ void saveRoute(PlayLayer* pl) {
 
 route::Live const& routeView() {return job.live;}
 void clearRoute() {
+    auto& port=job.portfolio;
+    port.cancel();
+    if(port.requests)geode::log::info("Pathfinder windows {} | GD trials beam {} A* {} Monte Carlo {} continuous {} contacts {} | conflicts {}",
+        port.requests,port.uses[0],port.uses[1],port.uses[2],port.uses[3],port.uses[reach::ContactInput],port.blocked);
     if(job.trials)geode::log::info("Pathfinder stopped in {} | last processed tick {} | tries {} | simulated {} | last incident {}",
         job.phase(),job.previousTick,job.trials,job.simulated,
         job.phaseAtFailure.empty()?std::string("none"):diagnosis());
@@ -764,6 +848,19 @@ void sampleFlight(PlayLayer* pl,int tick) {
     auto a=pl->m_player1;
     if(!a || job.flat) return;
     bool dual=pl->m_gameState.m_isDualMode && pl->m_player2;
+    if(!job.verify && !job.reachedFinish && !job.tolerance.active() && !state().dead &&
+       !state().completed && !job.planner.check && !job.repairing) {
+        auto record=[&](auto p,int lane){
+            auto m=motion(p);
+            int mode=p->m_isShip?1:p->m_isBall?2:p->m_isBird?3:p->m_isDart?4:p->m_isRobot?5:p->m_isSpider?6:p->m_isSwing?7:0;
+            float half=std::clamp(float(m.size>0?15*m.size:15.),3.f,45.f);
+            if(!std::isfinite(half) || p->m_wasTeleported || dashing(p))return;
+            job.portfolio.record(lane,{tick,mode,m.x,m.y,0,0,half,bool(p->m_isOnGround),bool(p->m_isUpsideDown),dual,m.gravity});
+        };
+        record(a,0);
+        if(dual)record(pl->m_player2,1);
+        if(tick==4 && job.trials==1 && job.planner.current.empty())predict(pl,157,0,true);
+    }
     if(job.live.enabled && !state().dead) {
         auto point=[&](auto player,int lane){
             job.live.current[lane].add(player->getPositionX(),player->getPositionY(),tick,player->m_wasTeleported);
@@ -825,6 +922,9 @@ void captureRouteFinish(PlayLayer* pl) {
     sampleFlight(pl,state().tick);
 }
 
+bool routeWaitingForField() {
+    return job.awaitingField && job.portfolio.work && job.portfolio.work->done<2;
+}
 bool continueRouteSearch() {
     if(job.stagnant()>=(job.extreme?300.:90.)) {
         geode::log::warn("Pathfinder stalled in {} at tick {}, lane {}, edge {}",job.phase(),state().tick,job.second?2:1,job.tolerance.index);
@@ -835,6 +935,7 @@ bool continueRouteSearch() {
         routeFailed(job.extreme?"Stalled for 300s":"Stalled for 90s");
         return true;
     }
+    if(routeWaitingForField())return true;
     auto task=job.pending;
     if(task==Job::Pending::None) return false;
     job.pending=Job::Pending::None;
@@ -1129,7 +1230,13 @@ void stepRoute() {
             return nextRoute(pl);
         }
     }
-    if(!failed && s.completed) {job.trialAt=0;job.origin.clear();}
+    if(!failed && s.completed) {
+        job.trialAt=0;job.origin.clear();
+        if(job.proposed) {
+            ++job.portfolio.wins[job.portfolio.arm];
+            job.proposed=false;
+        }
+    }
     // A thrown-away verification is never counted as a successful run.
     // Keep the exact candidate and restart BOTH traces from spawn before
     // pruning on a transient reset, collision, trace or finish mismatch.
@@ -1149,7 +1256,8 @@ void stepRoute() {
         if(!job.verify) {
             job.repairing=false;
             if(screenRepair) job.qualified=false;
-            if(!job.reachedFinish) job.gained();
+            if(!job.everFinished) job.gained();
+            job.everFinished=true;
             job.reachedFinish=true;
             job.pairedAttempt=false;
             job.select(false);
@@ -1202,6 +1310,15 @@ void stepRoute() {
         // checkpoint if possible. Timing failures still confirm from spawn.
         if(job.failures>0 && job.failures%128==0) job.fromStart=true;
         return launchRoute(pl);
+    }
+    if(job.proposed) {
+        if(at>job.portfolio.at)++job.portfolio.wins[job.portfolio.arm];
+        job.proposed=false;
+    }
+    if(s.dead && !p.check && !job.reachedFinish && !job.trialAt){
+        if(!job.anchorTick && job.portfolio.work)
+            job.portfolio.learn(p.current,job.partner.current,job.second,at);
+        predict(pl,at,job.lostSecond?1:0);
     }
     if(s.dead && !p.check && at>job.obstacle && at>0) job.obstacles.insert(at);
     job.obstacle=std::max(at,job.obstacle);
@@ -1320,6 +1437,7 @@ std::string routeStatus() {
     auto spent=static_cast<long long>(elapsed);
     auto clock=fmt::format("{}:{:02d}",spent/60,spent%60);
     auto& t=job.tolerance;
+    if(routeWaitingForField())return fmt::format("Predicting routes   {}\nETA calculating   -   F6 cancels",clock);
     if((t.active() || job.verify) && job.stagnant()>=12. && job.idle)
         return fmt::format("{} - ETA stalled at tick {}   {}\nTry {}   -   F6 cancels",
             job.verify?"Verification":"Timing",state().tick,clock,job.trials);

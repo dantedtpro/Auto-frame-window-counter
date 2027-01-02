@@ -241,7 +241,7 @@ std::vector<fs::path> listAnalyses() {
 }
 
 // carga macro y ventanas en el nivel actual (por ejemplo una copia)
-bool useAnalysis(fs::path const& path) {
+bool useAnalysis(fs::path const& path,bool persist) {
     auto layer = activeLayer();
     auto res = utils::file::readJson(utf(path));
     if (!layer || busy() || !res) return false;
@@ -274,8 +274,10 @@ bool useAnalysis(fs::path const& path) {
     s.analyzed=s.last;
     if(s.gapKey!=gaps::identity(s.last)) projClear();
     s.savedHash = 0;
-    save(layer->m_level, s.last);
-    saveResults(layer->m_level);
+    if(persist){
+        save(layer->m_level, s.last);
+        saveResults(layer->m_level);
+    }
     return true;
 }
 

@@ -20,7 +20,7 @@ static PlayLayer* get(){static PlayLayer p;return &p;}};
 auto activeLayer(){return PlayLayer::get();}
 struct Run {std::vector<int> inputs;};
 struct Result {bool down=false,stale=false;double window=0;std::string tag;};
-struct State {Run last;std::vector<Result> results;bool requestLibrary=false;double lstar=0,linked=0;};
+struct State {Run last;std::vector<Result> results;bool requestLibrary=false,wantProjection=false,soloPlayback=false;double lstar=0,linked=0;};
 State& state(){static State x;return x;}
 bool canResume(Level*,Run const&){return false;}
 bool editorMode=false;bool inEditor(){return editorMode;}
@@ -32,14 +32,15 @@ void framegapsReplay(){}void restoreMacro(){}void pathfinder(){}void quickAnalys
 void optimizeMacro(){}void exportReport(){}void recordVideo(){}
 std::vector<std::filesystem::path> listAnalyses(){return {"a","b","c","d","e"};}
 std::string utf(std::filesystem::path p){return p.string();}
-bool useAnalysis(std::filesystem::path){return true;}void selectPrecision(std::string){}
+bool useAnalysis(std::filesystem::path,bool=true){return true;}void selectPrecision(std::string){}
 enum class NotificationIcon {Info,Error};
 struct Notification {static Notification* create(const char*,NotificationIcon){return nullptr;}void show(){}};
 '''+part('struct Opt {','class MenuPopup')+r'''
 struct Mock {
+ static bool stageReplay(std::filesystem::path){return true;}static void playArchive(){}
  int m_menu=0;bool m_tools=false,m_categories=true;
  size_t m_analysisPage=0,m_optPage=0,m_optRow=0;
- std::string m_destination;
+ std::string m_destination,m_inUse;
  struct Box {float x,y,w,h;};
  std::vector<Box> items;
  std::map<std::string,std::function<void()>> actions;
@@ -60,7 +61,7 @@ struct Mock {
 int main(){
  for(bool editor:{true,false})for(bool more:{true,false}){
    editorMode=editor;Mock m;m.m_tools=more;m.home();
-   assert(m.items.size()>=5);m.items.clear();m.analyses();assert(m.items.size()==14);
+   assert(m.items.size()>=5);m.items.clear();m.analyses();assert(m.items.size()==(editor?14:18));
  }
  Mock m;m.options();m.m_categories=false;
  int pages=0;

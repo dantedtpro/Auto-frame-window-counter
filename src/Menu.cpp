@@ -36,6 +36,9 @@ class MenuPopup : public Popup {
     bool m_categories = true;
     bool m_scanned = false, m_scanning = false, m_byDifficulty = false;
     std::string m_query, m_inUse;
+    std::filesystem::path m_picked;
+    float m_scanDelay=0;
+    bool m_rescan=false,m_focusPicked=false;
     CCNode* m_rows = nullptr;
     size_t m_macroPage = 0, m_optPage = 0, m_clickPage = 0;
     size_t m_analysisPage = 0, m_bandPage=0, m_optRow=0;
@@ -229,23 +232,46 @@ class MenuPopup : public Popup {
         }
     }
 
-    void refreshMacros() {
-        if (m_scanning) return;
-        m_scanning = true;
-        m_macroPage = 0;
-        scanMacros([self = Ref(this)](std::vector<FoundMacro> found) {
-            self->m_macros = std::move(found);
-            self->m_scanned = true;
-            self->m_scanning = false;
-            if (!self->m_closed && s_tab == 1 && self->getParent()) self->later();
-        });
+    void refreshMacros(bool background=false) {
+        if(!background)m_macroPage=0;
+        if(m_scanning){if(!background)m_rescan=true;return;}
+        m_scanning=true;
+        scanMacros([self=Ref(this)](std::vector<FoundMacro> found){
+            self->m_scanning=false;
+            self->m_scanDelay=3.f;
+            if(self->m_closed || !self->getParent())return;
+            if(self->m_rescan){
+                self->m_rescan=false;
+                self->refreshMacros();
+                return;
+            }
+            bool changed=!self->m_scanned || self->m_macros!=found;
+            self->m_scanned=true;
+            if(changed)self->m_macros=std::move(found);
+            if(self->m_focusPicked){
+                self->m_focusPicked=false;
+                auto i=std::find_if(self->m_macros.begin(),self->m_macros.end(),
+                    [&](auto const& entry){return entry.path==self->m_picked;});
+                if(i!=self->m_macros.end() && self->m_query.empty())
+                    self->m_macroPage=size_t(i-self->m_macros.begin())/MACRO_ROWS;
+                changed=true;
+            }
+            if(s_tab==1 && self->m_rows && changed)self->drawRows();
+        },m_picked);
     }
 
     void macros() {
-        if (!m_scanned) refreshMacros();
-        auto input = TextInput::create(400.f, "Search macros...");
+        this->scheduleUpdate();
+        if (!m_scanned && !m_scanning) refreshMacros();
+        auto input = TextInput::create(320.f, "Search macros...");
         input->setScale(0.75f);
-        input->setPosition({CX, 238.f});
+        input->setPosition({240.f, 238.f});
+        button(m_menu,"Browse",{404.f,238.f},68.f,[this]{
+            auto path=browseMacro();
+            if(path.empty() || m_closed || !getParent() || !useMacro(path))return;
+            m_focusPicked=true;m_picked=path;m_inUse=utf(path);m_query.clear();
+            refreshMacros();later();
+        },"GJ_button_02.png");
         input->setString(m_query);
         input->setCallback([this](std::string const& text) {
             m_query = text;
@@ -304,12 +330,12 @@ class MenuPopup : public Popup {
             text(fmt::format("{}  -  {}  -  {}", f.source, f.date,
                 f.size < 1024 ? std::string("<1 KB") : fmt::format("{} KB", f.size / 1024)),
                 {160.f, y - 7.f}, 0.5f, {169,179,191}, 215.f, "chatFont.fnt");
-            button(menu, used ? "In use" : "Load", {415.f, y}, 48.f, [this, i] {
-                if (i < m_macros.size() && useMacro(m_macros[i].path)) m_inUse = utf(m_macros[i].path);
+            button(menu, used ? "In use" : "Load", {415.f, y}, 48.f, [this,path=f.path] {
+                if (useMacro(path)) m_inUse=utf(path);
                 later();
             }, used ? "GJ_button_04.png" : "GJ_button_01.png");
         }
-        text(m_scanning ? std::string("Searching...") : fmt::format("{} macros", shown.size()),
+        text(m_scanning && !m_scanned ? std::string("Searching...") : fmt::format("{} macros", shown.size()),
             {118.f, 27.f}, 0.55f, {169,179,191}, 55.f, "chatFont.fnt");
         button(menu, "<", {188.f, 27.f}, 22.f, [this] { if (m_macroPage) --m_macroPage; later(); });
         text(fmt::format("{}/{}", m_macroPage + 1, pages), {204.f, 27.f}, 0.32f, {255,255,255}, 30.f);
@@ -410,7 +436,11 @@ class MenuPopup : public Popup {
         cancelModel();
         Popup::onExit();
     }
-    void update(float) override {
+    void update(float dt) override {
+        if(s_tab==1 && !m_closed){
+            if(!m_scanning && (m_scanDelay-=dt)<=0)refreshMacros(true);
+            return;
+        }
         if((m_task || m_model) && trainProfileChanged()) {
             cancelModel();m_model.reset();m_probPage=0;later();return;
         }
@@ -665,6 +695,19 @@ class MenuPopup : public Popup {
         if (!row) label("Analyze the level first", {CX, 135.f}, 0.45f);
     }
 
+    static bool stageReplay(std::filesystem::path const& path){
+        auto& s=state();
+        if(busy() || s.archive)return false;
+        s.archive.emplace();
+        s.exchangeArchive();
+        if(useAnalysis(path,false))return true;
+        s.restoreArchive();
+        return false;
+    }
+    static void playArchive(){
+        togglePlayback();
+        if(!busy())state().restoreArchive();
+    }
     void analyses() {
         auto list = listAnalyses();
         if (list.empty()) return (void) label("Finished analyses show up here", {CX, 135.f}, 0.45f);
@@ -698,14 +741,25 @@ class MenuPopup : public Popup {
                     detail=stamp;
                 }
             }
-            label(title,{126.f,y+6.f},.33f,{255,255,255},153.f,0.f);
-            label(detail,{126.f,y-7.f},.25f,{229,215,195},153.f,0.f);
-            button(m_menu,"Load",{312.f,y},44.f,[this,path] {
+            label(title,{126.f,y+6.f},.33f,{255,255,255},118.f,0.f);
+            label(detail,{126.f,y-7.f},.25f,{229,215,195},118.f,0.f);
+            button(m_menu,"Load",{265.f,y},42.f,[this,path] {
                 if(!useAnalysis(path)) return (void)Notification::create("Invalid analysis",NotificationIcon::Error)->show();
-                s_tab=3;
+                m_inUse.clear();s_tab=3;
                 later();
             },"GJ_button_02.png");
-            button(m_menu,"Reanalyze",{390.f,y},86.f,[this,path] {
+            if(!inEditor())button(m_menu,"Replay",{321.f,y},58.f,[this,path]{
+                auto pl=PlayLayer::get();
+                if(!pl || pl->m_isPracticeMode)
+                    return (void)Notification::create("Leave practice mode first",NotificationIcon::Info)->show();
+                if(!stageReplay(path))
+                    return (void)Notification::create("Missing or invalid replay",NotificationIcon::Error)->show();
+                m_inUse.clear();
+                state().wantProjection=false;
+                state().soloPlayback=false;
+                run(playArchive);
+            },"GJ_button_01.png");
+            button(m_menu,"Reanalyze",{398.f,y},82.f,[this,path] {
                     if(auto pl=PlayLayer::get();pl && pl->m_isPracticeMode)
                         return (void)Notification::create("Leave practice mode first",NotificationIcon::Info)->show();
                     if(!useAnalysis(path)) return (void)Notification::create("Missing or invalid macro",NotificationIcon::Error)->show();
